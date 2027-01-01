@@ -84,6 +84,7 @@ mp3)     codec="-c:a libmp3lame -b:a 64k -id3v2_version 3"; own=mp3 ;;
 mp3-160) codec="-c:a libmp3lame -b:a 160k -id3v2_version 3"; own=mp3 ;;
 mp3-320) codec="-c:a libmp3lame -b:a 320k -id3v2_version 3"; own=mp3 ;;
 m4a)     codec="-c:a aac -b:a 64k"; own=m4a ;;
+m4a-256) codec="-c:a aac -b:a 256k"; own=m4a ;;
 ogg)     codec="-c:a libvorbis -q:a 0"; own=ogg ;;
 opus)    codec="-c:a libopus -b:a 32k"; own=opus ;;
 opus-96) codec="-c:a libopus -b:a 96k -vbr off"; own=opus ;;
@@ -95,6 +96,7 @@ rate=8000
 case $format in opus|opus-96) rate=48000 ;; esac
 [ "$format" = mp3-160 ] && rate=22050
 [ "$format" = mp3-320 ] && rate=44100
+[ "$format" = m4a-256 ] && rate=44100
 
 mkdir -p "$dir"
 for track in "$@"; do
@@ -107,7 +109,10 @@ for track in "$@"; do
 	else
 		name=$(printf '%s.%s' "$title" "$ext")
 	fi
-	set -- -v error -y -f lavfi -i "anullsrc=r=$rate:cl=mono" -t "$seconds" -map_metadata -1
+	source="anullsrc=r=$rate:cl=mono"
+	# (AAC of silence has next to no bits.)
+	[ "$format" = m4a-256 ] && source="anoisesrc=r=$rate:a=0.3"
+	set -- -v error -y -f lavfi -i "$source" -t "$seconds" -map_metadata -1
 	if [ "$tags" = yes ]; then
 		set -- "$@" -metadata "title=${fixed_title:-$title}"
 		[ "$numbered" = yes ] && set -- "$@" -metadata "track=$number${total:+/$total}"
@@ -138,6 +143,6 @@ for track in "$@"; do
 		fi
 	fi
 	# shellcheck disable=SC2086
-	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-160|mp3-320) echo mp3 ;; m4a) echo ipod ;; ogg|opus|opus-96) echo ogg ;; *) echo flac ;; esac)" \
+	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-160|mp3-320) echo mp3 ;; m4a|m4a-256) echo ipod ;; ogg|opus|opus-96) echo ogg ;; *) echo flac ;; esac)" \
 		"$dir/$name"
 done

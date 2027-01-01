@@ -191,3 +191,4 @@
 20270101005724_soulseek_shared.sql
 20270101041915_api_add_titles.sql
 20270101062109_music_soulseek.sql
+20270101123449_music_soulseek_slskd_faults.sql

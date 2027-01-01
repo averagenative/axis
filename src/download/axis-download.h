@@ -514,6 +514,11 @@ axis_downloads_own_place(
  *   address; %AXIS_DOWNLOAD_DIRECT: the source's own name of the release,
  *   axis_download_direct_ref_valid()); it goes to that kind's one client,
  *   whatever @client_id says
+ * @go_on: (nullable): for a client that is asked in several steps (a Soulseek
+ *   folder of several discs, half a minute apart), called on the caller's
+ *   thread before each step but the first; %FALSE, with @why (transfer full),
+ *   ends it there, and what was asked for is taken back
+ *   (%AXIS_DOWNLOAD_ERROR_UNDONE)
  *
  * A release to send: exactly one of @file, @magnet and @address.
  */
@@ -528,6 +533,8 @@ typedef struct
 	const gchar          *title_label;
 	const gchar          *module;
 	const gchar          *address;
+	AxisDownloadGoOn      go_on;
+	gpointer              go_on_data;
 } AxisDownloadRequest;
 
 /**

@@ -585,3 +585,65 @@ axis_music_kept_text(
 		g_string_append(text, "; the others are kept as fetched");
 	return g_string_free(text, FALSE);
 }
+
+gint
+axis_music_formats_floor(
+	const AxisMusicFormat *formats,
+	guint                  n,
+	AxisMusicFormat        format
+){
+	gint lowest = 0;
+	guint i;
+
+	for (i = 0; i < n; i++) {
+		gint floor_kbps = 0;
+
+		if (formats[i] != format && !(axis_music_format_mp3(formats[i]) && axis_music_format_mp3(format)))
+			continue;
+		axis_music_format_rates(formats[i], 0, &floor_kbps, NULL);
+		lowest = lowest == 0 ? floor_kbps : MIN(lowest, floor_kbps);
+	}
+	return lowest;
+}
+
+gboolean
+axis_music_format_less(
+	AxisMusicFormat is,
+	AxisMusicFormat than
+){
+	/* (MP3 320, V0 and the rest are in the order of their rates.) */
+	if (axis_music_format_mp3(is) && axis_music_format_mp3(than))
+		return is > than;
+	if (is == AXIS_MUSIC_FORMAT_FLAC)
+		return than == AXIS_MUSIC_FORMAT_FLAC_24;
+	if (is == AXIS_MUSIC_FORMAT_ALAC)
+		return than == AXIS_MUSIC_FORMAT_ALAC_24;
+	return is == AXIS_MUSIC_FORMAT_AAC && axis_music_format_lossless(than);
+}
+
+gchar *
+axis_music_format_key(AxisMusicFormat format)
+{
+	gchar *key = g_ascii_strdown(format == AXIS_MUSIC_FORMAT_NONE ? "none" : axis_music_format_name(format), -1);
+	gchar *p;
+
+	for (p = key; *p != '\0'; p++) {
+		if (!g_ascii_isalnum(*p))
+			*p = '_';
+	}
+	return key;
+}
+
+AxisMusicFormat
+axis_music_format_from_key(const gchar *key)
+{
+	guint i;
+
+	for (i = AXIS_MUSIC_FORMAT_NONE + 1; key != NULL && i < AXIS_MUSIC_N_FORMATS; i++) {
+		g_autofree gchar *own = axis_music_format_key((AxisMusicFormat)i);
+
+		if (strcmp(own, key) == 0)
+			return (AxisMusicFormat)i;
+	}
+	return AXIS_MUSIC_FORMAT_NONE;
+}

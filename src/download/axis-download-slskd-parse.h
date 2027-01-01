@@ -209,6 +209,8 @@ axis_slskd_parse_search(
  * AxisSlskdFile:
  * @name: (nullable): the peer's full name of it; %NULL when that fails
  *   axis_slskd_name_valid()
+ * @hostile: (nullable): the name as it came, when @name is %NULL: for telling
+ *   which folder it is in, and for nothing else; never shown, stored or sent
  * @size: in bytes, 0 when it says none
  * @bit_rate, @bit_depth, @sample_rate, @length_s: the peer's claims, 0 when it
  *   makes none
@@ -218,6 +220,7 @@ axis_slskd_parse_search(
 typedef struct
 {
 	gchar    *name;
+	gchar    *hostile;
 	gint64    size;
 	gint      bit_rate;
 	gint      bit_depth;

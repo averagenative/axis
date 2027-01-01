@@ -88,6 +88,9 @@ G_BEGIN_DECLS
  * @AXIS_DOWNLOAD_ERROR_UNDONE: (add()) the client took the release only in
  *   part, or not at all for a reason of its own, and what it took was taken
  *   back: it has nothing of it now
+ * @AXIS_DOWNLOAD_ERROR_BUSY_PART: (add()) as BUSY, for a release that is sent in
+ *   several requests: the client took the first ones and then no more, and what
+ *   it took was taken back
  */
 typedef enum
 {
@@ -107,7 +110,8 @@ typedef enum
 	AXIS_DOWNLOAD_ERROR_NOT_OURS,
 	AXIS_DOWNLOAD_ERROR_SETUP,
 	AXIS_DOWNLOAD_ERROR_PEER,
-	AXIS_DOWNLOAD_ERROR_UNDONE
+	AXIS_DOWNLOAD_ERROR_UNDONE,
+	AXIS_DOWNLOAD_ERROR_BUSY_PART
 } AxisDownloadError;
 
 GQuark
@@ -408,6 +412,7 @@ axis_download_conn_get_category(AxisDownloadConn *conn);
  *   of a file or a magnet link: what a built-in kind fetches
  * @module: (nullable): the module that asked (AxisDownloadRequest.module): a
  *   built-in kind tells by it what its fetch is for (youtube-episode)
+ * @go_on: (nullable): the request's, asked with @go_on_data
  *
  * What add() hands to the client: exactly one of @file, @magnet and
  * @address.
@@ -422,6 +427,8 @@ typedef struct
 	const gchar          *info_hash;
 	const gchar          *address;
 	const gchar          *module;
+	AxisDownloadGoOn      go_on;
+	gpointer              go_on_data;
 } AxisDownloadRelease;
 
 /**

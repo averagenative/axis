@@ -146,6 +146,56 @@ enqueue_retry(
 	return ok;
 }
 
+gboolean
+axis_acquire_block_closed(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	const gchar  *reason,
+	const gchar  *text,
+	gint64        until_us,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) grab = NULL;
+	g_autofree gchar *id = axis_acquire_int_text(grab_id);
+	g_autofree gchar *owner = axis_acquire_int_text(owner_id);
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.name_key, g.info_hash, g.release_name, g.indexer FROM %G g"
+		" WHERE g.id = $1::bigint AND g.%O = $2::bigint");
+	const gchar *params[2] = { id, owner };
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean found = FALSE;
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && axis_acquire_store_lock(self, conn, owner_id, &found, error) &&
+		axis_db_conn_exec(conn, sql, 2, params, &grab, error);
+	if (ok && found && axis_db_result_get_n_rows(grab) > 0) {
+		const gchar *name = axis_db_result_get_text(grab, 0, 2);
+
+		ok = axis_acquire_store_block_until(self, conn, owner_id, axis_db_result_get_text(grab, 0, 0),
+			axis_db_result_get_text(grab, 0, 1), name, axis_db_result_get_text(grab, 0, 3), reason, text, grab_id, NULL,
+			until_us, error) &&
+			axis_acquire_eventf(self, conn, owner_id, NULL, "blocklisted", NULL, 0, grab_id, error, "%s: %s It is on the "
+				"%s%s blocklist now.", name, text, self->info->noun, g_str_has_suffix(self->info->noun, "s") ? "'" : "'s");
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_acquire_retry_after(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	gboolean     *queued,
+	GError      **error
+){
+	return enqueue_retry(self, owner_id, grab_id, NULL, FALSE, queued, error);
+}
+
 /* Asks the client to remove @download_id with its data (without it, with
  * @keep_data), and records how it went on the grab.  *@gone: nothing of it
  * is at the client now.
@@ -689,10 +739,12 @@ axis_acquire_adopt_sent(
 		axis_download_text_clean(release_name, AXIS_DOWNLOAD_NAME_MAX_CHARS) : NULL;
 	/* An owner whose claims are sent later looks here before each is sent,
 	 * and the download of an earlier grab of the same release is not this
-	 * one's. */
+	 * one's.  (Nor, of Soulseek's, is the record of an earlier try that its
+	 * client certainly did not take: AxisAcquireSending.hold.) */
 	g_autofree gchar *download_sql = axis_acquire_sql(self, self->info->sends_later != NULL ?
 		"SELECT id FROM download WHERE module = '%M' AND title_id = $1::bigint AND release_name = $2"
 		" AND created_at >= to_timestamp($3::bigint / 1000000.0) - interval '1 minute'"
+		" AND NOT (protocol = 'soulseek' AND state = 'failed' AND sent_at IS NULL)"
 		" AND NOT EXISTS (SELECT 1 FROM %G x WHERE x.download_id = download.id) ORDER BY id LIMIT 1" :
 		"SELECT id FROM download WHERE module = '%M'"
 		" AND title_id = $1::bigint AND release_name = $2"
@@ -1124,7 +1176,8 @@ handle_fakes(
  * The release goes on the owner's blocklist with the reason "refused" and
  * the import's words, the grab closes as not imported, the download is
  * removed from its client with its files, and the next best is looked for
- * as after a failed download.  No notice: nothing waits for a person.
+ * as after a failed download, unless the module says what it means
+ * (own_refusal()).  No notice: nothing waits for a person.
  * Once: the grab is closed by it.  A download that gave the library a file
  * by any import of it is never refused so (the run of an album does not end
  * one so; this is the last line): the grab closes, the release is not put
@@ -1152,6 +1205,7 @@ handle_refused(
 		const gchar *said = axis_db_result_get_text(rows, i, 2);
 		gboolean filed = g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") == 0;
 		AxisAcquireFailure failure;
+		AxisAcquireOwnFailure own;
 		gboolean handled = FALSE;
 		gboolean ok;
 
@@ -1163,7 +1217,19 @@ handle_refused(
 			axis_acquire_text_cut(said != NULL ? said : "Its import refused it.", 900);
 		failure.remove = !filed;
 		failure.retry = TRUE;
-		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
+		memset(&own, 0, sizeof(own));
+		ok = filed || self->info->own_refusal == NULL || self->info->own_refusal(self->data, row_int(rows, i, 0), &own, error);
+		if (ok && own.answer == AXIS_ACQUIRE_ANSWER_GIVEN) {
+			failure.block_reason = !own.block ? NULL : own.reason != NULL ? own.reason : "refused";
+			failure.block_until_us = own.block ? own.until_us : 0;
+			failure.retry = own.retry;
+			if (own.text != NULL) {
+				g_free(failure.text);
+				failure.text = g_steal_pointer(&own.text);
+			}
+		}
+		g_free(own.text);
+		ok = ok && axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
 			report, error);
 		if (ok && handled)
 			g_message("%s: grab %" G_GINT64_FORMAT ": %s", self->info->module, row_int(rows, i, 0), failure.text);

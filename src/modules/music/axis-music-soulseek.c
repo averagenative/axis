@@ -6,26 +6,22 @@
  * axis-music-soulseek.h.
  *
  * Each rule on time is arithmetic on microseconds read from the one clock
- * (now_us()): the database's, which a test moves.  The row of the source is
- * read, changed and written under its lock (source_change()), so that two
- * turns, a page's press and a search that asks see one another's work.
+ * (axis_music_soulseek_now()): the database's, which a test moves.  The row of
+ * the source is read, changed and written under its lock
+ * (axis_music_soulseek_change()), so that two turns, a page's press and a
+ * search that asks see one another's work.
  */
 
-#include "modules/music/axis-music-private.h"
-#include "modules/music/axis-music-soulseek.h"
+#include "modules/music/axis-music-soulseek-private.h"
 #include "modules/music/axis-music-words.h"
 
 #include <string.h>
 
+#include <json-glib/json-glib.h>
+
 #include "download/axis-download-slskd.h"
 #include "jobs/axis-job-lifecycle.h"
 #include "release/axis-release.h"
-
-#define SECOND G_USEC_PER_SEC
-
-/* A column in microseconds, and microseconds as a time. */
-#define US(column) "coalesce(floor(extract(epoch FROM " column ") * 1000000)::bigint, 0)"
-#define AT(param)  "(timestamptz 'epoch' + nullif(" param "::bigint, 0) * interval '1 microsecond')"
 
 #define LIVE "state IN ('queued', 'posting', 'open')"
 
@@ -49,36 +45,8 @@ struct _AxisMusicSoulseekMemory
 
 /* ── Small pieces ───────────────────────────────────────────────── */
 
-static gchar *
-int_text(gint64 value)
-{
-	return g_strdup_printf("%" G_GINT64_FORMAT, value);
-}
-
-static gint64
-row_int(
-	AxisDbResult *result,
-	guint         row,
-	guint         column
-){
-	gint64 value = 0;
-
-	return axis_db_result_get_int64(result, row, column, &value) ? value : 0;
-}
-
-static gboolean
-row_bool(
-	AxisDbResult *result,
-	guint         row,
-	guint         column
-){
-	gboolean value = FALSE;
-
-	return axis_db_result_get_boolean(result, row, column, &value) && value;
-}
-
-static void
-set_text(
+void
+axis_music_soulseek_set_text(
 	gchar       **where,
 	const gchar  *text
 ){
@@ -120,8 +88,8 @@ axis_music_soulseek_set_started(AxisMusic *self)
 	g_atomic_int_set(&self->soulseek->watching, 0);
 }
 
-static gint64
-ahead_of(AxisMusic *self)
+gint64
+axis_music_soulseek_ahead(AxisMusic *self)
 {
 	gint64 ahead;
 
@@ -144,8 +112,8 @@ wait_of(
 	return percent != 0 ? MAX(1, usual_ms / 100 * percent) : usual_ms;
 }
 
-static gboolean
-now_us(
+gboolean
+axis_music_soulseek_now(
 	AxisMusic   *self,
 	AxisDbConn  *conn,
 	gint64      *now,
@@ -156,13 +124,13 @@ now_us(
 	if (!(conn != NULL ? axis_db_conn_exec(conn, "SELECT " US("clock_timestamp()"), 0, NULL, &row, error) :
 	      axis_db_pool_exec(self->pool, "SELECT " US("clock_timestamp()"), 0, NULL, &row, error)))
 		return FALSE;
-	*now = row_int(row, 0, 0) + ahead_of(self);
+	*now = row_int(row, 0, 0) + axis_music_soulseek_ahead(self);
 	return TRUE;
 }
 
 /* Waits, unless @cancellable ends it: %FALSE then, with the error. */
-static gboolean
-pause_ms(
+gboolean
+axis_music_soulseek_pause(
 	AxisMusic     *self,
 	guint          usual_ms,
 	GCancellable  *cancellable,
@@ -196,8 +164,8 @@ switched_on(
 	return declared(self, key) && axis_settings_get_boolean(self->settings, key);
 }
 
-static gint64
-limit_of(
+gint64
+axis_music_soulseek_limit(
 	AxisMusic   *self,
 	const gchar *key,
 	gint64       usual
@@ -205,8 +173,8 @@ limit_of(
 	return declared(self, key) ? axis_settings_get_integer(self->settings, key) : usual;
 }
 
-static gboolean
-is_cancelled(const GError *error)
+gboolean
+axis_music_soulseek_cancelled(const GError *error)
 {
 	return g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED) ||
 		g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
@@ -225,6 +193,7 @@ axis_music_soulseek_free(AxisMusicSoulseek *source)
 	g_free(source->stop_kind);
 	g_free(source->stop_seen);
 	g_free(source->resumed_by);
+	g_free(source->fetch_fault);
 	g_clear_pointer(&source->stop_times, g_array_unref);
 	g_free(source);
 }
@@ -300,7 +269,7 @@ cut(
 }
 
 static gboolean
-source_read(
+axis_music_soulseek_read_source(
 	AxisMusic          *self,
 	AxisDbConn         *conn,
 	gboolean            lock,
@@ -320,7 +289,8 @@ source_read(
 		" " US("s.login_lost_at") ", s.login_lost_seen, " US("s.earlier_loss_at") ", " US("s.unsettled_request_at") ","
 		" " TIMES("s.lost_after_requests") ", s.silent, " US("s.rest_until") ", " US("s.stopped_at") ", s.stop_kind,"
 		" " US("s.stop_since") ", s.stop_seen, " US("s.stop_good_at") ", " TIMES("s.stop_times") ","
-		" " US("s.resumed_at") ", s.resumed_by, s.failures, " US("s.failing_until")
+		" " US("s.resumed_at") ", s.resumed_by, s.failures, " US("s.failing_until") ","
+		" s.fetch_failures, " US("s.fetch_failing_until") ", s.fetch_fault"
 		" FROM music_soulseek_source s LEFT JOIN download_client c ON c.id = s.client_id AND c.kind = '"
 		AXIS_DOWNLOAD_SLSKD_NAME "' WHERE s.id = 1", lock ? " FOR UPDATE OF s" : "", NULL);
 	AxisMusicSoulseek *source;
@@ -375,10 +345,14 @@ source_read(
 	source->resumed_by = g_strdup(axis_db_result_get_text(row, 0, 31));
 	source->failures = (guint)CLAMP(row_int(row, 0, 32), 0, 1000);
 	source->failing_until_us = row_int(row, 0, 33);
+	source->fetch_failures = (guint)CLAMP(row_int(row, 0, 34), 0, 1000);
+	source->fetch_failing_until_us = row_int(row, 0, 35);
+	source->fetch_fault = g_strdup(axis_db_result_get_text(row, 0, 36));
 	cut(&source->quiet_until_us, now, AXIS_MUSIC_SOULSEEK_QUIET_S);
 	cut(&source->half_until_us, now, AXIS_MUSIC_SOULSEEK_HALF_S);
 	cut(&source->rest_until_us, now, AXIS_MUSIC_SOULSEEK_REST_S);
 	cut(&source->failing_until_us, now, AXIS_MUSIC_SOULSEEK_FAILING_S);
+	cut(&source->fetch_failing_until_us, now, AXIS_MUSIC_SOULSEEK_FAILING_S);
 	*source_out = source;
 	return TRUE;
 }
@@ -392,7 +366,9 @@ source_write(
 	g_autoptr(GPtrArray) numbers = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *after = times_text(source->lost_after, source->n_lost_after);
 	g_autofree gchar *times = times_text((const gint64 *)(gpointer)source->stop_times->data, source->stop_times->len);
-	const gchar *params[29];
+	g_autofree gchar *fetch_failures = int_text(source->fetch_failures);
+	g_autofree gchar *fetch_failing = int_text(source->fetch_failing_until_us);
+	const gchar *params[32];
 	const gint64 values[] = {
 		source->last_request_us, source->last_scheduled_us, source->quiet_until_us, source->half_until_us,
 		source->state_read_us, source->next_attempt_us, source->shared_folders, source->shared_files, source->good_us,
@@ -418,6 +394,9 @@ source_write(
 	params[26] = source->stop_seen;
 	params[27] = times;
 	params[28] = source->resumed_by;
+	params[29] = fetch_failures;
+	params[30] = fetch_failing;
+	params[31] = source->fetch_fault;
 	return axis_db_conn_exec(conn, "UPDATE music_soulseek_source SET last_request_at = " AT("$1") ", last_scheduled_at = " AT("$2")
 		", quiet_until = " AT("$3") ", half_until = " AT("$4") ", state_read_at = " AT("$5") ", next_attempt_at = " AT("$6")
 		", shared_folders = nullif($7::bigint, -1), shared_files = nullif($8::bigint, -1), good_at = " AT("$9")
@@ -426,18 +405,14 @@ source_write(
 		", stop_good_at = " AT("$17") ", resumed_at = " AT("$18") ", failures = $19::integer, failing_until = " AT("$20") ","
 		" state_seen = $21, state_words = $22, watchdog = $23,"
 		" login_lost_seen = $24, lost_after_requests = " TIMES_AT("$25") ", stop_kind = $26, stop_seen = $27,"
-		" stop_times = " TIMES_AT("$28") ", resumed_by = $29 WHERE id = 1", 29, params, NULL, error);
+		" stop_times = " TIMES_AT("$28") ", resumed_by = $29, fetch_failures = $30::integer, fetch_failing_until = " AT("$31") ","
+		" fetch_fault = $32 WHERE id = 1", 32, params, NULL, error);
 }
 
-/* The source changed under its lock: @change says what, and may use the
- * connection; %FALSE from it undoes all of it. */
-typedef gboolean (*SourceFunc)(AxisMusic *self, AxisDbConn *conn, AxisMusicSoulseek *source, gint64 now, gpointer data,
-	GError **error);
-
-static gboolean
-source_change(
+gboolean
+axis_music_soulseek_change(
 	AxisMusic   *self,
-	SourceFunc   change,
+	AxisMusicSoulseekFunc   change,
 	gpointer     data,
 	GError     **error
 ){
@@ -448,8 +423,8 @@ source_change(
 
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && now_us(self, conn, &now, error) &&
-		source_read(self, conn, TRUE, now, &source, error) && change(self, conn, source, now, data, error) &&
+	ok = axis_db_conn_begin(conn, error) && axis_music_soulseek_now(self, conn, &now, error) &&
+		axis_music_soulseek_read_source(self, conn, TRUE, now, &source, error) && change(self, conn, source, now, data, error) &&
 		source_write(conn, source, error) && axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
@@ -470,7 +445,8 @@ axis_music_soulseek_get(
 	*source = NULL;
 	if (conn == NULL)
 		return FALSE;
-	ok = now_us(self, conn, &now, error) && source_read(self, conn, FALSE, now, source, error);
+	ok = axis_music_soulseek_now(self, conn, &now, error) &&
+		axis_music_soulseek_read_source(self, conn, FALSE, now, source, error);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
 }
@@ -496,7 +472,7 @@ axis_music_soulseek_choose_client(
 	}
 	/* (What another slskd failed says nothing of this one.) */
 	return axis_db_pool_exec(self->pool, "UPDATE music_soulseek_source SET client_id = nullif($1::bigint, 0), failures = 0,"
-		" failing_until = NULL WHERE id = 1", 1, params, NULL, error);
+		" failing_until = NULL, fetch_failures = 0, fetch_failing_until = NULL, fetch_fault = NULL WHERE id = 1", 1, params, NULL, error);
 }
 
 gboolean
@@ -511,8 +487,8 @@ axis_music_soulseek_confirm_account(
 	if (!axis_db_pool_exec(self->pool, "UPDATE music_soulseek_source s SET account_confirmed_at = now(),"
 	        " account_confirmed_by = $1, account_confirmed_client = c.id, account_confirmed_address = c.address,"
 	        " account_confirmed_path = c.base_path, account_confirmed_key_at ="
-	        "  (SELECT k.set_at FROM download_client_secret k WHERE k.client_id = c.id), failures = 0, failing_until = NULL"
-	        " FROM download_client c WHERE s.id = 1 AND c.id = s.client_id RETURNING s.id", 1, params, &row, error))
+	        "  (SELECT k.set_at FROM download_client_secret k WHERE k.client_id = c.id), failures = 0, failing_until = NULL,"
+	        " fetch_failures = 0, fetch_failing_until = NULL, fetch_fault = NULL FROM download_client c WHERE s.id = 1 AND c.id = s.client_id RETURNING s.id", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) > 0)
 		return TRUE;
@@ -522,8 +498,8 @@ axis_music_soulseek_confirm_account(
 
 /* ── A stop, a loss, silence ────────────────────────────────────── */
 
-static void
-stop_source(
+void
+axis_music_soulseek_stop(
 	AxisMusicSoulseek *source,
 	const gchar       *kind,
 	gint64             now
@@ -531,9 +507,9 @@ stop_source(
 	if (source->stopped_us != 0)
 		return;
 	source->stopped_us = now;
-	set_text(&source->stop_kind, kind);
+	axis_music_soulseek_set_text(&source->stop_kind, kind);
 	source->stop_since_us = source->lost_us;
-	set_text(&source->stop_seen, loss_text(source));
+	axis_music_soulseek_set_text(&source->stop_seen, loss_text(source));
 	source->stop_good_us = source->good_us;
 	g_array_set_size(source->stop_times, 0);
 	if (strcmp(kind, "lost_twice") == 0) {
@@ -566,6 +542,32 @@ end_failures(AxisMusicSoulseek *source)
 {
 	source->failures = 0;
 	source->failing_until_us = 0;
+}
+
+void
+axis_music_soulseek_fetch_failed(
+	AxisMusicSoulseek *source,
+	gboolean           setup,
+	gint64             now
+){
+	if (!setup) {
+		source->fetch_failures = MIN(source->fetch_failures + 1, 1000);
+		if (source->fetch_failures < AXIS_MUSIC_SOULSEEK_FAILURES)
+			return;
+		if (source->fetch_failures == AXIS_MUSIC_SOULSEEK_FAILURES)
+			g_message("music: slskd failed %d fetches in a row: it is asked for one an hour until one arrives",
+				AXIS_MUSIC_SOULSEEK_FAILURES);
+	}
+	source->fetch_failing_until_us = now + (gint64)AXIS_MUSIC_SOULSEEK_FAILING_S * SECOND;
+	axis_music_soulseek_set_text(&source->fetch_fault, setup ? "setup" : "failing");
+}
+
+void
+axis_music_soulseek_fetch_went(AxisMusicSoulseek *source)
+{
+	source->fetch_failures = 0;
+	source->fetch_failing_until_us = 0;
+	axis_music_soulseek_set_text(&source->fetch_fault, NULL);
 }
 
 /* slskd's state was read, and @seen is what it was.  @resumed: the first read
@@ -615,10 +617,10 @@ state_seen(
 	if (seen == AXIS_MUSIC_SOULSEEK_LOGGED_IN) {
 		gone = source->lost_us != 0 ? now - source->lost_us : 0;
 		if (gone > (gint64)AXIS_MUSIC_SOULSEEK_LOSS_LONG_S * SECOND) {
-			stop_source(source, "lost", now);
+			axis_music_soulseek_stop(source, "lost", now);
 		} else if (gone >= (gint64)AXIS_MUSIC_SOULSEEK_LOSS_SHORT_S * SECOND && source->stopped_us == 0) {
 			if (source->lost_us < source->half_until_us) {
-				stop_source(source, "lost_twice", now);
+				axis_music_soulseek_stop(source, "lost_twice", now);
 			} else {
 				source->quiet_until_us = now + (gint64)AXIS_MUSIC_SOULSEEK_QUIET_S * SECOND;
 				source->half_until_us = now + (gint64)AXIS_MUSIC_SOULSEEK_HALF_S * SECOND;
@@ -638,11 +640,11 @@ state_seen(
 		source->lost_silent = TRUE;
 	gone = now - source->lost_us;
 	if (source->n_lost_after == AXIS_MUSIC_SOULSEEK_LOST_REQUESTS)
-		stop_source(source, "lost_after_requests", now);
+		axis_music_soulseek_stop(source, "lost_after_requests", now);
 	else if (gone > (gint64)AXIS_MUSIC_SOULSEEK_LOSS_LONG_S * SECOND)
-		stop_source(source, "lost", now);
+		axis_music_soulseek_stop(source, "lost", now);
 	else if (gone >= (gint64)AXIS_MUSIC_SOULSEEK_LOSS_SHORT_S * SECOND && source->lost_us < source->half_until_us)
-		stop_source(source, "lost_twice", now);
+		axis_music_soulseek_stop(source, "lost_twice", now);
 }
 
 typedef struct
@@ -684,8 +686,8 @@ look_change(
 	(void)error;
 	state_seen(source, look->seen, look->resumed || source->state_read_us > now ||
 		now - source->state_read_us > (gint64)AXIS_MUSIC_SOULSEEK_UNSEEN_S * SECOND, now);
-	set_text(&source->state_words, state != NULL ? plain_words(state->server) : NULL);
-	set_text(&source->watchdog, state == NULL ? NULL : !state->watchdog_enabled ? "off" : state->watchdog_vpn ? "vpn" :
+	axis_music_soulseek_set_text(&source->state_words, state != NULL ? plain_words(state->server) : NULL);
+	axis_music_soulseek_set_text(&source->watchdog, state == NULL ? NULL : !state->watchdog_enabled ? "off" : state->watchdog_vpn ? "vpn" :
 		state->watchdog_attempting ? "trying" : "on");
 	source->next_attempt_us = state != NULL ? state->next_attempt_us : 0;
 	if (state != NULL) {
@@ -695,8 +697,8 @@ look_change(
 	return TRUE;
 }
 
-static gboolean
-look_at(
+gboolean
+axis_music_soulseek_look_at(
 	AxisMusic     *self,
 	gint64         client_id,
 	GCancellable  *cancellable,
@@ -708,7 +710,7 @@ look_at(
 
 	memset(&look, 0, sizeof(look));
 	if (!axis_slskd_get_state(self->downloads, client_id, cancellable, &state, &local)) {
-		if (is_cancelled(local) || local->domain == AXIS_DB_ERROR) {
+		if (axis_music_soulseek_cancelled(local) || local->domain == AXIS_DB_ERROR) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
 		}
@@ -718,7 +720,7 @@ look_at(
 		look.state = state;
 	}
 	look.resumed = g_atomic_int_get(&self->soulseek->watching) == 0;
-	if (!source_change(self, look_change, &look, error))
+	if (!axis_music_soulseek_change(self, look_change, &look, error))
 		return FALSE;
 	g_atomic_int_set(&self->soulseek->watching, 1);
 	return TRUE;
@@ -739,7 +741,7 @@ axis_music_soulseek_look(
 		g_atomic_int_set(&self->soulseek->watching, 0);
 		return TRUE;
 	}
-	return look_at(self, source->client_id, cancellable, error);
+	return axis_music_soulseek_look_at(self, source->client_id, cancellable, error);
 }
 
 typedef struct
@@ -772,8 +774,8 @@ resume_change(
 		return TRUE;
 	}
 	source->stopped_us = 0;
-	set_text(&source->stop_kind, NULL);
-	set_text(&source->stop_seen, NULL);
+	axis_music_soulseek_set_text(&source->stop_kind, NULL);
+	axis_music_soulseek_set_text(&source->stop_seen, NULL);
 	source->stop_since_us = source->stop_good_us = 0;
 	g_array_set_size(source->stop_times, 0);
 	source->lost_us = source->earlier_loss_us = source->unsettled_us = 0;
@@ -782,10 +784,11 @@ resume_change(
 	source->silent = 0;
 	source->rest_until_us = 0;
 	end_failures(source);
+	axis_music_soulseek_fetch_went(source);
 	source->quiet_until_us = now + (gint64)AXIS_MUSIC_SOULSEEK_QUIET_S * SECOND;
 	source->half_until_us = now + (gint64)AXIS_MUSIC_SOULSEEK_HALF_S * SECOND;
 	source->resumed_us = now;
-	set_text(&source->resumed_by, resume->user);
+	axis_music_soulseek_set_text(&source->resumed_by, resume->user);
 	return axis_music_soulseek_wake(conn, error);
 }
 
@@ -807,7 +810,8 @@ axis_music_soulseek_resume(
 		*problem = g_strdup("Its slskd client is switched off or gone: Soulseek stays stopped.");
 		return TRUE;
 	}
-	return look_at(self, source->client_id, cancellable, error) && source_change(self, resume_change, &resume, error);
+	return axis_music_soulseek_look_at(self, source->client_id, cancellable, error) &&
+		axis_music_soulseek_change(self, resume_change, &resume, error);
 }
 
 /* ── The job's keys ─────────────────────────────────────────────── */
@@ -934,8 +938,8 @@ axis_music_soulseek_usable(
 }
 
 /* Why the source makes no search for a new request now, %NULL when it may. */
-static const gchar *
-closed(
+const gchar *
+axis_music_soulseek_closed(
 	const AxisMusicSoulseek *source,
 	gint64                   now
 ){
@@ -988,13 +992,15 @@ live_row(
 }
 
 /* Why this search may make no request of its own (a clause), %NULL when it
- * may: the table of causes. */
+ * may: the table of causes.  @preferred: the kept answer has a folder of a
+ * preferred format that can be taken. */
 static gboolean
 may_ask(
 	AxisDbConn               *conn,
 	const AxisMusicSoulseek  *source,
 	const gchar              *album,
 	gboolean                  person,
+	gboolean                  preferred,
 	gint64                    now,
 	gchar                   **why,
 	gboolean                 *kept,
@@ -1003,7 +1009,7 @@ may_ask(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *at = int_text(now);
 	const gchar *params[2] = { album, at };
-	const gchar *shut = closed(source, now);
+	const gchar *shut = axis_music_soulseek_closed(source, now);
 
 	*why = g_strdup(shut);
 	*kept = FALSE;
@@ -1017,7 +1023,7 @@ may_ask(
 	        " FROM music_album a WHERE a.id = $1::bigint", 2, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0) {
-		set_text(why, "the album was removed");
+		axis_music_soulseek_set_text(why, "the album was removed");
 		return TRUE;
 	}
 	*kept = row_bool(row, 0, 0);
@@ -1026,7 +1032,11 @@ may_ask(
 	/* (What the import holds any download of it for.) */
 	if (!row_bool(row, 0, 2)) {
 		*why = g_strdup("MusicBrainz lists no release of the album to check a folder's songs against");
-	} else if (!person) {
+	} else if (person) {
+		/* (An answer with nothing left to take does not hold a person back.) */
+		if (preferred)
+			*why = g_strdup("its last answer still stands, and has a folder of a preferred format");
+	} else {
 		if (!source->on_schedule)
 			*why = g_strdup("Search Soulseek on the schedule is off");
 		else if (*kept)
@@ -1035,6 +1045,33 @@ may_ask(
 			*why = g_strdup_printf("Axis asked it %d times for this album by itself, which is the most", 
 				AXIS_MUSIC_SOULSEEK_ALBUM_SEARCHES);
 	}
+	return TRUE;
+}
+
+/* Whether the kept answer has a folder that a person's search need not ask
+ * past: @album is the album, loaded before @conn was taken, which a second
+ * connection is never waited for with. */
+static gboolean
+kept_has(
+	AxisMusic                     *self,
+	AxisDbConn                    *conn,
+	const AxisMusicSoulseek       *source,
+	gint64                         album_id,
+	const AxisMusicSoulseekAlbum  *album,
+	gint64                         now,
+	gboolean                      *has,
+	GError                       **error
+){
+	g_autoptr(GPtrArray) kept = NULL;
+	g_autofree gchar *shut = NULL;
+	gboolean answered = FALSE;
+
+	*has = FALSE;
+	if (album == NULL)
+		return TRUE;
+	if (!axis_music_soulseek_kept_load(self, conn, source, album_id, FALSE, now, &kept, &answered, &shut, error))
+		return FALSE;
+	*has = axis_music_soulseek_kept_preferred(album, kept, now);
 	return TRUE;
 }
 
@@ -1051,11 +1088,13 @@ axis_music_soulseek_ask(
 	GError                 **error
 ){
 	g_autoptr(AxisMusicSoulseek) source = NULL;
+	g_autoptr(AxisMusicSoulseekAlbum) loaded = NULL;
 	g_autofree gchar *album = int_text(album_id);
 	g_autofree gchar *query = axis_music_soulseek_query(artist, title);
 	gboolean list = g_strcmp0(cause, "list") == 0;
 	gboolean person = list || g_strcmp0(cause, "manual") == 0;
 	gboolean arrived = g_strcmp0(cause, "arrived") == 0;
+	gboolean preferred = FALSE;
 	AxisDbConn *conn;
 	LiveRow live;
 	gint64 now = 0;
@@ -1063,15 +1102,18 @@ axis_music_soulseek_ask(
 
 	memset(asked, 0, sizeof(*asked));
 	memset(&live, 0, sizeof(live));
+	if (person && !have_preferred && !axis_music_soulseek_album_load(self, album_id, &loaded, error))
+		return FALSE;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && now_us(self, conn, &now, error) &&
-		source_read(self, conn, FALSE, now, &source, error) && live_row(conn, album, &live, error);
+	ok = axis_db_conn_begin(conn, error) && axis_music_soulseek_now(self, conn, &now, error) &&
+		axis_music_soulseek_read_source(self, conn, FALSE, now, &source, error) && live_row(conn, album, &live, error);
 	if (ok && have_preferred) {
 		asked->not_asked = g_strdup("the indexers have a release of a preferred format");
 	} else if (ok && !arrived) {
-		ok = may_ask(conn, source, album, person, now, &asked->not_asked, &asked->kept, error);
+		ok = kept_has(self, conn, source, album_id, loaded, now, &preferred, error) &&
+			may_ask(conn, source, album, person, preferred, now, &asked->not_asked, &asked->kept, error);
 		if (ok && asked->not_asked == NULL && query == NULL)
 			asked->not_asked = g_strdup("its title has no word that Soulseek can be asked for");
 		if (ok && asked->not_asked == NULL) {
@@ -1116,9 +1158,9 @@ axis_music_soulseek_ask(
 	/* While its answer is on its way, and for an hour at most, nothing is
 	 * taken that is not preferred, whatever this search itself may ask. */
 	if (ok && !list && !have_preferred && (live.found || asked->later) && live.for_grab && live.hold_until_us > now) {
-		asked->hold_until_us = live.hold_until_us - ahead_of(self);
+		asked->hold_until_us = live.hold_until_us - axis_music_soulseek_ahead(self);
 		if (!asked->later)
-			set_text(&asked->not_asked, "its answer to an earlier search is on its way");
+			axis_music_soulseek_set_text(&asked->not_asked, "its answer to an earlier search is on its way");
 	}
 	ok = ok && axis_db_conn_commit(conn, error);
 	if (!ok) {
@@ -1179,8 +1221,8 @@ used_read(
 	return TRUE;
 }
 
-static gint64
-next_midnight(gint64 now)
+gint64
+axis_music_soulseek_midnight(gint64 now)
 {
 	const gint64 day = (gint64)86400 * SECOND;
 
@@ -1237,7 +1279,7 @@ blocked(
 		return "schedule_gap";
 	}
 	if (used->day >= per_day || (!person && used->day_sched >= per_day / 2)) {
-		*until = next_midnight(now);
+		*until = axis_music_soulseek_midnight(now);
 		return "budget_day";
 	}
 	if (source->half_until_us > now && (used->half >= per_day / 2 || (!person && used->half_sched >= per_day / 2 / 2))) {
@@ -1295,8 +1337,8 @@ pick(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *limit = int_text(MAX_WAITING);
 	const gchar *params[3] = { limit, NULL, NULL };
-	gint64 per_hour = limit_of(self, AXIS_MUSIC_SETTING_SOULSEEK_HOUR, 10);
-	gint64 per_day = limit_of(self, AXIS_MUSIC_SETTING_SOULSEEK_DAY, 100);
+	gint64 per_hour = axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_HOUR, 10);
+	gint64 per_day = axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_DAY, 100);
 	Used used;
 	guint i;
 
@@ -1462,6 +1504,8 @@ typedef struct
 	const gchar            *state;
 	const gchar            *problem;	/* nullable */
 	const AxisSlskdAnswers *answers;	/* of a search that was read */
+	const GPtrArray        *folders;	/* its releases of the album (AxisMusicSoulseekFolder) */
+	const gchar            *refused;	/* how many others each rule refused, as JSON */
 	gint64                  responses;
 	gboolean                not_made;	/* slskd made none: its use counts for nothing */
 	gboolean                busy;	/* slskd was at another search, at each try */
@@ -1551,11 +1595,16 @@ end_change(
 			text = g_strdup_printf("The search of Soulseek for \"%s\" has no answer: %s.", query, end->problem);
 			return say(conn, end->item->id, text, error);
 		}
+		/* The answer and what stands of it, as one: no search of the album reads
+		 * the one without the other. */
+		if (end->folders != NULL && !axis_music_soulseek_folders_store(conn, id, end->folders, end->refused, error))
+			return FALSE;
 		if (end->responses > 0) {
 			source->silent = 0;
 			source->rest_until_us = 0;
-			text = g_strdup_printf("Soulseek was searched for \"%s\": %" G_GINT64_FORMAT " %s answered.", query,
-				end->responses, end->responses == 1 ? "person" : "people");
+			text = g_strdup_printf("Soulseek was searched for \"%s\": %" G_GINT64_FORMAT " %s answered, and %u %s the album.",
+				query, end->responses, end->responses == 1 ? "person" : "people", end->folders != NULL ? end->folders->len :
+				0, end->folders != NULL && end->folders->len == 1 ? "of their folders holds" : "of their folders hold");
 		} else {
 			source->silent++;
 			if (source->silent == AXIS_MUSIC_SOULSEEK_SILENT) {
@@ -1563,7 +1612,7 @@ end_change(
 				g_message("music: nobody answered the last %d searches of Soulseek: it is asked nothing for a day",
 					AXIS_MUSIC_SOULSEEK_SILENT);
 			} else if (source->silent > AXIS_MUSIC_SOULSEEK_SILENT) {
-				stop_source(source, "silent", now);
+				axis_music_soulseek_stop(source, "silent", now);
 			}
 			text = g_strdup_printf("Soulseek was searched for \"%s\": nobody answered.", query);
 		}
@@ -1577,7 +1626,7 @@ end_item(
 	const End    *end,
 	GError      **error
 ){
-	return source_change(self, end_change, (gpointer)end, error);
+	return axis_music_soulseek_change(self, end_change, (gpointer)end, error);
 }
 
 static gboolean
@@ -1659,8 +1708,8 @@ again_change(
 	g_autofree gchar *id = int_text(item->id);
 	g_autofree gchar *at = int_text(now);
 	g_autofree gchar *next = NULL;
-	gint64 per_hour = limit_of(self, AXIS_MUSIC_SETTING_SOULSEEK_HOUR, 10);
-	gint64 per_day = limit_of(self, AXIS_MUSIC_SETTING_SOULSEEK_DAY, 100);
+	gint64 per_hour = axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_HOUR, 10);
+	gint64 per_day = axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_DAY, 100);
 	const gchar *params[3] = { id, at, NULL };
 	const gchar *why = NULL;
 	gint64 until = 0;
@@ -1713,9 +1762,9 @@ ask_again(
 		return FALSE;
 	again.needed = why == NULL;
 	if (source->on && source->client_on && source->client_id == item->client_id &&
-	    !look_at(self, item->client_id, cancellable, error))
+	    !axis_music_soulseek_look_at(self, item->client_id, cancellable, error))
 		return FALSE;
-	if (!source_change(self, again_change, &again, error))
+	if (!axis_music_soulseek_change(self, again_change, &again, error))
 		return FALSE;
 	*again_out = again.again;
 	return TRUE;
@@ -1771,15 +1820,15 @@ post_item(
 			break;
 		if (answer != AXIS_SLSKD_ANSWER_BUSY || tries == AXIS_MUSIC_SOULSEEK_BUSY_TRIES)
 			break;
-		if (!source_change(self, refused_change, item, error) ||
-		    !pause_ms(self, AXIS_MUSIC_SOULSEEK_BUSY_MS, cancellable, error) ||
+		if (!axis_music_soulseek_change(self, refused_change, item, error) ||
+		    !axis_music_soulseek_pause(self, AXIS_MUSIC_SOULSEEK_BUSY_MS, cancellable, error) ||
 		    !ask_again(self, item, cancellable, &again, error))
 			return FALSE;
 		if (!again)
 			return TRUE;
 	}
 	if (local != NULL) {
-		if (is_cancelled(local) || local->domain == AXIS_DB_ERROR) {
+		if (axis_music_soulseek_cancelled(local) || local->domain == AXIS_DB_ERROR) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
 		}
@@ -1813,8 +1862,8 @@ post_item(
 		end.not_made = TRUE;
 		end.requeue = "logged_out";
 		end.made_record = TRUE;
-		return end_item(self, &end, error) && look_at(self, item->client_id, cancellable, error) &&
-			source_change(self, not_ready_change, item, error);
+		return end_item(self, &end, error) && axis_music_soulseek_look_at(self, item->client_id, cancellable, error) &&
+			axis_music_soulseek_change(self, not_ready_change, item, error);
 	default:
 		end.not_made = TRUE;
 		end.failed = TRUE;
@@ -1822,6 +1871,25 @@ post_item(
 		end.problem = "slskd did not take the request";
 		return end_item(self, &end, error);
 	}
+}
+
+/* {"<the rule's code>": <how many folders it refused>}. */
+static gchar *
+counts_json(GHashTable *counts)
+{
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonNode) root = NULL;
+	g_autoptr(GList) codes = g_list_sort(g_hash_table_get_keys(counts), (GCompareFunc)g_strcmp0);
+	const GList *l;
+
+	json_builder_begin_object(builder);
+	for (l = codes; l != NULL; l = l->next) {
+		json_builder_set_member_name(builder, l->data);
+		json_builder_add_int_value(builder, GPOINTER_TO_UINT(g_hash_table_lookup(counts, l->data)));
+	}
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	return json_to_string(root, FALSE);
 }
 
 /* The search has ended at slskd: its answers are read, once. */
@@ -1835,15 +1903,21 @@ read_item(
 	GError                **error
 ){
 	g_autoptr(AxisSlskdAnswers) answers = NULL;
+	g_autoptr(AxisMusicSoulseekAlbum) album = NULL;
+	g_autoptr(GPtrArray) folders = NULL;
+	g_autoptr(GHashTable) counts = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autofree gchar *refused = NULL;
 	g_autoptr(GError) local = NULL;
 	AxisSlskdAnswer answer = AXIS_SLSKD_ANSWER_OK;
+	AxisMusicJudge judge;
+	gint64 now = 0;
 	End end;
 
 	if (search->errored)
 		return lose(self, item, "lost", "slskd says that the search failed", TRUE, error);
 	if (!axis_slskd_search_answers(self->downloads, item->client_id, cancellable, item->slskd_id, &answer, &answers,
 	        &local)) {
-		if (is_cancelled(local) || local->domain == AXIS_DB_ERROR) {
+		if (axis_music_soulseek_cancelled(local) || local->domain == AXIS_DB_ERROR) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
 		}
@@ -1864,11 +1938,23 @@ read_item(
 	if (end.responses == 0) {
 		g_autoptr(AxisMusicSoulseek) source = NULL;
 
-		if (!broken && (!look_at(self, item->client_id, cancellable, error) ||
+		if (!broken && (!axis_music_soulseek_look_at(self, item->client_id, cancellable, error) ||
 		        !axis_music_soulseek_get(self, &source, error)))
 			return FALSE;
 		if (broken || source->seen != AXIS_MUSIC_SOULSEEK_LOGGED_IN)
 			return lose(self, item, "lost", "slskd restarted or lost its login during the search", FALSE, error);
+	}
+	/* (Read here, and not under the source's lock: a page and a search wait for
+	 * that.) */
+	if (!axis_music_soulseek_album_load(self, item->album_id, &album, error) ||
+	    !axis_music_soulseek_now(self, NULL, &now, error))
+		return FALSE;
+	if (album != NULL && album->usable) {
+		axis_music_soulseek_album_judge(album, now, &judge);
+		folders = axis_music_soulseek_folders_choose(answers, &album->wanted, &judge, counts);
+		refused = counts_json(counts);
+		end.folders = folders;
+		end.refused = refused;
 	}
 	return end_item(self, &end, error);
 }
@@ -1893,7 +1979,7 @@ follow_item(
 	if (found) {
 		gint64 now = 0;
 
-		if (!now_us(self, NULL, &now, error))
+		if (!axis_music_soulseek_now(self, NULL, &now, error))
 			return FALSE;
 		before = CLAMP(now - item->posted_us, 0, limit);
 	}
@@ -1905,7 +1991,7 @@ follow_item(
 
 		if (!axis_slskd_search_read(self->downloads, item->client_id, cancellable, item->slskd_id, &answer, &search,
 		        &local)) {
-			if (is_cancelled(local) || local->domain == AXIS_DB_ERROR) {
+			if (axis_music_soulseek_cancelled(local) || local->domain == AXIS_DB_ERROR) {
 				g_propagate_error(error, g_steal_pointer(&local));
 				return FALSE;
 			}
@@ -1930,7 +2016,7 @@ follow_item(
 			told = axis_slskd_search_cancel(self->downloads, item->client_id, cancellable, item->slskd_id, &answer,
 				&ignored);
 		}
-		if (!pause_ms(self, AXIS_MUSIC_SOULSEEK_POLL_MS, cancellable, error))
+		if (!axis_music_soulseek_pause(self, AXIS_MUSIC_SOULSEEK_POLL_MS, cancellable, error))
 			return FALSE;
 	}
 }
@@ -2019,7 +2105,7 @@ drop_waiting(
 
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && now_us(self, conn, &now, error);
+	ok = axis_db_conn_begin(conn, error) && axis_music_soulseek_now(self, conn, &now, error);
 	at = int_text(now);
 	params[0] = at;
 	params[1] = off ? "true" : "false";
@@ -2056,7 +2142,7 @@ drop_item(
 	const gchar *params[3];
 	gint64 now = 0;
 
-	if (!now_us(self, NULL, &now, error))
+	if (!axis_music_soulseek_now(self, NULL, &now, error))
 		return FALSE;
 	at = int_text(now);
 	params[0] = id;
@@ -2122,7 +2208,7 @@ follow_rows(
 	gboolean ok = TRUE;
 	guint i;
 
-	if (!now_us(self, NULL, &now, error))
+	if (!axis_music_soulseek_now(self, NULL, &now, error))
 		return FALSE;
 	at = int_text(now);
 	params[0] = at;
@@ -2191,7 +2277,7 @@ delete_ended(
 	guint i;
 	guint k;
 
-	if (!now_us(self, NULL, &now, error) || !give_up_deleting(self, now, error))
+	if (!axis_music_soulseek_now(self, NULL, &now, error) || !give_up_deleting(self, now, error))
 		return FALSE;
 	start = int_text(now);
 	most = int_text(now + (gint64)AXIS_MUSIC_SOULSEEK_DELETE_WAIT_S * SECOND);
@@ -2220,11 +2306,11 @@ delete_ended(
 		if (client != 0)
 			(void)axis_slskd_search_delete(self->downloads, client, cancellable, axis_db_result_get_text(rows, i, 1), &answer,
 				&local);
-		if (local != NULL && (is_cancelled(local) || local->domain == AXIS_DB_ERROR)) {
+		if (local != NULL && (axis_music_soulseek_cancelled(local) || local->domain == AXIS_DB_ERROR)) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
 		}
-		if (!now_us(self, NULL, &now, error))
+		if (!axis_music_soulseek_now(self, NULL, &now, error))
 			return FALSE;
 		at = int_text(now);
 		params[0] = axis_db_result_get_text(rows, i, 0);
@@ -2260,19 +2346,33 @@ prune(
 	AxisMusic  *self,
 	GError    **error
 ){
+	g_autofree gchar *at = NULL;
 	g_autofree gchar *uses = NULL;
 	g_autofree gchar *searches = NULL;
 	const gchar *params[1];
 	gint64 now = 0;
 
-	if (!now_us(self, NULL, &now, error))
+	if (!axis_music_soulseek_now(self, NULL, &now, error))
+		return FALSE;
+	params[0] = at = int_text(now);
+	if (!axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_folder f WHERE f.kept_until <= " AT("$1")
+	        /* (One that waits for its fetch is fetched all the same.) */
+	        " AND NOT EXISTS (SELECT 1 FROM music_soulseek_fetch x WHERE x.folder_id = f.id AND x.ended_at IS NULL)", 1,
+	        params, NULL, error))
 		return FALSE;
 	uses = int_text(now - (gint64)KEEP_USES_S * SECOND);
 	searches = int_text(now - (gint64)KEEP_SEARCHES_S * SECOND);
 	params[0] = uses;
-	if (!axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_use WHERE at < " AT("$1"), 1, params, NULL, error))
+	if (!axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_use u WHERE u.at < " AT("$1")
+	        /* (The listings of an answer are counted as long as it is kept.) */
+	        " AND NOT EXISTS (SELECT 1 FROM music_soulseek_folder f WHERE f.search_id = u.search_id)", 1, params, NULL,
+	        error))
 		return FALSE;
 	params[0] = searches;
+	if (!axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_strike WHERE at < " AT("$1"), 1, params, NULL, error) ||
+	    !axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_fetch WHERE ended_at < " AT("$1"), 1, params, NULL,
+	        error))
+		return FALSE;
 	return axis_db_pool_exec(self->pool, "DELETE FROM music_soulseek_search WHERE ended_at < " AT("$1")
 		" AND (slskd_id IS NULL OR deleted_at IS NOT NULL)", 1, params, NULL, error);
 }
@@ -2298,7 +2398,7 @@ make_one(
 
 		memset(&take, 0, sizeof(take));
 		take.item = &item;
-		if (!source_change(self, take_change, &take, error))
+		if (!axis_music_soulseek_change(self, take_change, &take, error))
 			return FALSE;
 		*next_us = take.next_us;
 		if (item.id == 0)
@@ -2313,10 +2413,10 @@ make_one(
 			continue;
 		}
 		/* By a read of slskd's state made now. */
-		if (!look_at(self, client_id, cancellable, error))
+		if (!axis_music_soulseek_look_at(self, client_id, cancellable, error))
 			return FALSE;
 		take.take = TRUE;
-		if (!source_change(self, take_change, &take, error))
+		if (!axis_music_soulseek_change(self, take_change, &take, error))
 			return FALSE;
 		*next_us = take.next_us;
 		if (item.id == 0)
@@ -2335,10 +2435,11 @@ turn_now(
 	GError       **error
 ){
 	g_autoptr(AxisMusicSoulseek) source = NULL;
+	gint64 fetch_us = 0;
 	gint64 next_us = 0;
 	gint64 now = 0;
 
-	if (!axis_music_soulseek_get(self, &source, error) || !now_us(self, NULL, &now, error))
+	if (!axis_music_soulseek_get(self, &source, error) || !axis_music_soulseek_now(self, NULL, &now, error))
 		return FALSE;
 	if (!source->on || !source->client_on)
 		g_atomic_int_set(&self->soulseek->watching, 0);
@@ -2347,19 +2448,27 @@ turn_now(
 		 * than a minute and a search.) */
 		if ((g_atomic_int_get(&self->soulseek->watching) == 0 || source->state_read_us > now ||
 		     now - source->state_read_us >= (gint64)AXIS_MUSIC_SOULSEEK_WATCH_S * SECOND) &&
-		    !look_at(self, source->client_id, cancellable, error))
+		    !axis_music_soulseek_look_at(self, source->client_id, cancellable, error))
 			return FALSE;
 	}
 	if ((source->client_on || !source->on) && self->downloads != NULL && !finish_left(self, source, cancellable, error))
 		return FALSE;
 	if (!drop_waiting(self, !source->on, error))
 		return FALSE;
+	/* (A folder that a grab waits for comes before the next search.) */
+	if (self->downloads != NULL && self->acquire != NULL && !axis_music_soulseek_fetches(self, cancellable, &fetch_us, error))
+		return FALSE;
 	if (source->on && source->client_on && !make_one(self, source->client_id, cancellable, &next_us, error))
 		return FALSE;
 	if (!follow_rows(self, error) || (self->downloads != NULL && !delete_ended(self, cancellable, error)) ||
-	    !prune(self, error) || !now_us(self, NULL, &now, error))
+	    !prune(self, error) || !axis_music_soulseek_now(self, NULL, &now, error))
 		return FALSE;
 	*next_ms = !source->on ? -1 : AXIS_MUSIC_SOULSEEK_WATCH_S * 1000;
+	if (fetch_us != 0 && (next_us == 0 || fetch_us < next_us))
+		next_us = fetch_us;
+	/* (One at slskd is held to its limits although nothing new is asked.) */
+	if (!source->on && fetch_us != 0)
+		*next_ms = AXIS_MUSIC_SOULSEEK_WATCH_S * 1000;
 	if (source->on && next_us != 0)
 		*next_ms = CLAMP((next_us - now) / 1000 + 1, 1, *next_ms);
 	return TRUE;
@@ -2426,7 +2535,8 @@ axis_music_soulseek_sweep(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM music_soulseek_search WHERE " LIVE
-		" OR (slskd_id IS NOT NULL AND deleted_at IS NULL))", 0, NULL, &row, error) && turn_queued(conn, &queued, error);
+		" OR (slskd_id IS NOT NULL AND deleted_at IS NULL)) OR "
+		AXIS_MUSIC_SOULSEEK_FETCHES_LEFT, 0, NULL, &row, error) && turn_queued(conn, &queued, error);
 	if (ok && !queued && (on || row_bool(row, 0, 0)))
 		ok = axis_music_soulseek_wake(conn, error);
 	axis_db_pool_release(self->pool, conn);

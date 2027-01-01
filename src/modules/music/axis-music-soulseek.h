@@ -50,8 +50,8 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SOULSEEK_BUSY_TRIES       2
 #define AXIS_MUSIC_SOULSEEK_BUSY_S           (15 * 60)
 
-/* So many searches in a row that slskd itself failed: none for so long, and so
- * again after each one more. */
+/* So many searches, or fetches, in a row that slskd itself failed: none for so
+ * long, and so again after each one more. */
 #define AXIS_MUSIC_SOULSEEK_FAILURES         3
 #define AXIS_MUSIC_SOULSEEK_FAILING_S        (60 * 60)
 
@@ -138,6 +138,9 @@ typedef struct
 	gint64                 rest_until_us;
 	guint                  failures;	/* searches in a row that slskd itself failed */
 	gint64                 failing_until_us;
+	guint                  fetch_failures;	/* fetches in a row that slskd itself failed */
+	gint64                 fetch_failing_until_us;
+	gchar                 *fetch_fault;	/* why none is made until then: "failing" or "setup" */
 	gint64                 stopped_us;
 	gchar                 *stop_kind;	/* "lost", "lost_twice", "lost_after_requests", "bans" or "silent" */
 	gint64                 stop_since_us;
@@ -199,6 +202,17 @@ axis_music_soulseek_resume(
 	GCancellable  *cancellable,
 	gchar        **problem,
 	GError       **error
+);
+
+/* @user lets Axis use the folders of @username again, and ask for them, after
+ * that person banned it: *@allowed is %FALSE when no such ban stands. */
+gboolean
+axis_music_soulseek_allow_peer(
+	AxisMusic    *self,
+	const gchar  *username,
+	const gchar  *user,
+	gboolean     *allowed,
+	GError      **error
 );
 
 /* ── Asking ─────────────────────────────────────────────────────── */

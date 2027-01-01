@@ -46,8 +46,8 @@ axis_acquire_candidates_mark_gone(
 		const AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
 
 		/* (A direct source's releases are the module's own, with ids of
-		 * their own.) */
-		if (c->protocol == AXIS_DOWNLOAD_DIRECT)
+		 * their own, and so are Soulseek's.) */
+		if (axis_acquire_own_source_gives(c->protocol))
 			g_array_append_val(own_ids, c->release_id);
 		else
 			g_array_append_val(ids, c->release_id);
@@ -60,7 +60,7 @@ axis_acquire_candidates_mark_gone(
 	for (i = 0; candidates != NULL && i < candidates->len; i++) {
 		AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
 
-		if (c->protocol == AXIS_DOWNLOAD_DIRECT)
+		if (axis_acquire_own_source_gives(c->protocol))
 			c->gone = c->release_id <= 0 || own_live == NULL || !g_hash_table_contains(own_live, &c->release_id);
 		else
 			c->gone = c->release_id <= 0 || !g_hash_table_contains(live, &c->release_id);

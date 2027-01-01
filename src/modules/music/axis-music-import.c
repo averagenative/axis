@@ -35,6 +35,7 @@
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-format.h"
 #include "modules/music/axis-music-names.h"
+#include "modules/music/axis-music-soulseek-folder.h"
 #include "modules/music/axis-music-tag.h"
 #include "modules/music/axis-music-words.h"
 #include "modules/music/axis-music-move.h"
@@ -153,6 +154,13 @@ typedef struct
 	GArray          *counted_songs;	/* gint64: the counted release's recordings */
 	AxisMusicFormat  formats[AXIS_MUSIC_MAX_FORMATS];
 	guint            n_formats;
+	/* What the sizes of a folder of Soulseek's gave, which it was grabbed for;
+	 * AXIS_MUSIC_FORMAT_NONE for every other download. */
+	AxisMusicFormat  grabbed_as;
+	/* (Out of the decision.)  What its files are, when they are refused for being
+	 * less than that; the rate is 0 when it is not known. */
+	AxisMusicFormat  found_as;
+	gint             found_kbps;
 	AxisMusicSource  source;
 	/* (Stage 4.)  The album's folder as recorded (music_album.folder,
 	 * stored, nullable), the folders of the person's that hold songs of the
@@ -1207,6 +1215,7 @@ resolve(
 	const gchar *params[3];
 	Album *album;
 	gint64 album_id = owner_id;
+	gboolean soulseek = FALSE;
 	guint i;
 
 	*target_out = NULL;
@@ -1215,7 +1224,8 @@ resolve(
 	if (download_id > 0) {
 		params[0] = download;
 		if (!axis_db_conn_exec(conn, "SELECT g.id, g.album_id, g.release_name, g.set_aside IS NOT NULL, g.bound,"
-		        " g.grabbed_by FROM music_grab g WHERE g.download_id = $1::bigint"
+		        " g.grabbed_by, g.protocol = 'soulseek', (SELECT x.format FROM music_soulseek_fetch x WHERE x.grab_id = g.id)"
+		        " FROM music_grab g WHERE g.download_id = $1::bigint"
 		        " ORDER BY g.closed_at IS NULL DESC, g.id DESC LIMIT 1", 1, params, &grab, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(grab) > 0 && (owner_id <= 0 || owner_id == row_int(grab, 0, 1))) {
@@ -1225,6 +1235,7 @@ resolve(
 			target->grab_set_aside = row_bool(grab, 0, 3);
 			target->grab_bound = target->grab_set_aside && row_bool(grab, 0, 4);
 			target->grab_by = g_strdup(axis_db_result_get_text(grab, 0, 5));
+			soulseek = row_bool(grab, 0, 6);
 		}
 	}
 	if (album_id <= 0) {
@@ -1273,8 +1284,13 @@ resolve(
 	album->naming = axis_music_naming_get(self);
 	album->tags = axis_music_tags_at_import(self);
 	album->source = AXIS_MUSIC_SOURCE_NONE;
+	if (soulseek && axis_db_result_get_text(grab, 0, 7) != NULL)
+		album->grabbed_as = axis_music_format_from_key(axis_db_result_get_text(grab, 0, 7));
 	if (target->grab_release != NULL) {
-		g_autoptr(AxisReleaseMusic) name = axis_release_music_parse(target->grab_release);
+		/* (Of a person's folder, its own name alone: what is above it, and whose
+		 * it is, says nothing of the release.) */
+		g_autoptr(AxisReleaseMusic) name = axis_release_music_parse(soulseek ?
+			axis_music_soulseek_own_name(target->grab_release) : target->grab_release);
 
 		if (name != NULL)
 			album->source = name->source;
@@ -1565,36 +1581,6 @@ extension_of(const gchar *name)
 	return ext != NULL ? g_strdup(ext + 1) : NULL;
 }
 
-/* A disc's number in a folder's name ("CD2", "Disc 2", "disk 02"), or 0. */
-static gint
-disc_of_dir(const gchar *dir)
-{
-	const gchar *last = dir != NULL ? strrchr(dir, '/') : NULL;
-	g_autofree gchar *lower = NULL;
-	const gchar *p;
-
-	last = last != NULL ? last + 1 : dir;
-	if (last == NULL || last[0] == '\0')
-		return 0;
-	lower = g_ascii_strdown(last, -1);
-	p = lower;
-	if (g_str_has_prefix(p, "cd"))
-		p += 2;
-	else if (g_str_has_prefix(p, "disc") || g_str_has_prefix(p, "disk"))
-		p += 4;
-	else
-		return 0;
-	while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
-		p++;
-	if (!g_ascii_isdigit(*p))
-		return 0;
-	{
-		gint64 n = g_ascii_strtoll(p, NULL, 10);
-
-		return n >= 1 && n <= 99 ? (gint)n : 0;
-	}
-}
-
 /* What most files say of one value, %NULL when none says it. */
 static const gchar *
 most_said(GPtrArray *values)
@@ -1743,10 +1729,99 @@ file_facts(
 	if (title != NULL)
 		g_ptr_array_add(keep, title);
 	facts->number = tags != NULL && tags->track > 0 ? tags->track : number;
-	facts->disc = tags != NULL && tags->disc > 0 ? tags->disc : disc > 0 ? disc : disc_of_dir(file->dir);
+	facts->disc = tags != NULL && tags->disc > 0 ? tags->disc : disc > 0 ? disc : axis_music_disc_of_dir(file->dir);
 	facts->title = tags != NULL && tags->title != NULL ? tags->title : title;
 	facts->artist = tags != NULL ? tags->artist : NULL;
 	facts->recording_id = tags != NULL ? tags->recording_id : NULL;
+}
+
+/* The mean of the files' audio rates, weighted by their lengths, 0 when none is
+ * known. */
+static gint
+mean_kbps(
+	const AxisImportAlbumFile *files,
+	GArray                    *audio
+){
+	gdouble bits = 0;
+	gdouble ms = 0;
+	guint i;
+
+	for (i = 0; i < audio->len; i++) {
+		const AxisMediaInfo *media = files[g_array_index(audio, guint, i)].media;
+
+		if (media->audio_bitrate_total > 0 && media->duration_ms > 0) {
+			bits += (gdouble)media->audio_bitrate_total * (gdouble)media->duration_ms;
+			ms += (gdouble)media->duration_ms;
+		}
+	}
+	return ms > 0 ? (gint)(bits / ms / 1000.0 + 0.5) : 0;
+}
+
+/* What the files of @family are, by what the probe read of them: an MP3 album by
+ * its mean, as profile_takes(), and FLAC and ALAC by the depth of the longer
+ * part of it.  NONE when that is not known, or is no format that one could be
+ * taken for in the place of another. */
+static AxisMusicFormat
+files_format(
+	const AxisImportAlbumFile *files,
+	GArray                    *audio,
+	Family                     family,
+	gint                       kbps
+){
+	gint64 deep = 0;
+	gint64 plain = 0;
+	guint i;
+
+	if (family == FAMILY_MP3)
+		return kbps > 0 ? axis_music_mp3_class((gint64)kbps * 1000) : AXIS_MUSIC_FORMAT_NONE;
+	if (family == FAMILY_AAC)
+		return AXIS_MUSIC_FORMAT_AAC;
+	if (family != FAMILY_FLAC && family != FAMILY_ALAC)
+		return AXIS_MUSIC_FORMAT_NONE;
+	for (i = 0; i < audio->len; i++) {
+		const AxisMediaInfo *media = files[g_array_index(audio, guint, i)].media;
+
+		if (media->audio_bit_depth <= 0)
+			return AXIS_MUSIC_FORMAT_NONE;
+		*(media->audio_bit_depth > 16 ? &deep : &plain) += MAX(media->duration_ms, 1);
+	}
+	if (family == FAMILY_FLAC)
+		return deep > plain ? AXIS_MUSIC_FORMAT_FLAC_24 : AXIS_MUSIC_FORMAT_FLAC;
+	return deep > plain ? AXIS_MUSIC_FORMAT_ALAC_24 : AXIS_MUSIC_FORMAT_ALAC;
+}
+
+/* Whether a folder of Soulseek's is less than its sizes and its peer's claims
+ * gave, and the profile ranks what its files are below what it was taken for, or
+ * does not take it at all.  It is then not filed for this grab, whether a wait
+ * runs or not: an album that is filed is never replaced, and only a search knows
+ * what else is on offer.  *@is: what its files are, by which its folder is ranked
+ * from then on; the search takes it again when the profile chooses it as that. */
+static gboolean
+below_grab(
+	const Album                *album,
+	const AxisImportAlbumFile  *files,
+	GArray                     *audio,
+	Family                      family,
+	AxisMusicFormat            *is,
+	gint                       *kbps
+){
+	AxisMusicRules rules;
+	gint taken;
+	gint place;
+
+	if (album->grabbed_as == AXIS_MUSIC_FORMAT_NONE)
+		return FALSE;
+	*kbps = mean_kbps(files, audio);
+	*is = files_format(files, audio, family, *kbps);
+	if (*is == AXIS_MUSIC_FORMAT_NONE || !axis_music_format_less(*is, album->grabbed_as))
+		return FALSE;
+	/* (The places that the search gives them.) */
+	memset(&rules, 0, sizeof(rules));
+	rules.n_formats = album->n_formats;
+	memcpy(rules.formats, album->formats, sizeof(rules.formats));
+	taken = axis_music_rules_place(&rules, album->grabbed_as);
+	place = axis_music_rules_place(&rules, *is);
+	return place < 0 || (taken >= 0 && place > taken);
 }
 
 /*
@@ -1768,8 +1843,6 @@ profile_takes(
 	Family                      family,
 	gchar                     **words
 ){
-	gdouble bits = 0;
-	gdouble ms = 0;
 	gint depth = 0;
 	gint kbps = 0;
 	gint lowest = 0;
@@ -1777,19 +1850,11 @@ profile_takes(
 	guint i;
 
 	*words = NULL;
-	for (i = 0; i < audio->len; i++) {
-		const AxisMediaInfo *media = files[g_array_index(audio, guint, i)].media;
-
-		depth = MAX(depth, media->audio_bit_depth);
-		if (media->audio_bitrate_total > 0 && media->duration_ms > 0) {
-			bits += (gdouble)media->audio_bitrate_total * (gdouble)media->duration_ms;
-			ms += (gdouble)media->duration_ms;
-		}
-	}
-	kbps = ms > 0 ? (gint)(bits / ms / 1000.0 + 0.5) : 0;
+	for (i = 0; i < audio->len; i++)
+		depth = MAX(depth, files[g_array_index(audio, guint, i)].media->audio_bit_depth);
+	kbps = mean_kbps(files, audio);
 	for (i = 0; i < album->n_formats; i++) {
 		AxisMusicFormat format = album->formats[i];
-		gint floor_kbps = 0;
 
 		if (family_of_format(format) != family)
 			continue;
@@ -1803,10 +1868,9 @@ profile_takes(
 		}
 		if (family_lossless(family) || kbps <= 0)
 			return TRUE;
-		axis_music_format_rates(format, 0, &floor_kbps, NULL);
-		if (kbps >= floor_kbps)
+		lowest = axis_music_formats_floor(album->formats, album->n_formats, format);
+		if (kbps >= lowest)
 			return TRUE;
-		lowest = lowest == 0 ? floor_kbps : MIN(lowest, floor_kbps);
 	}
 	if (!any)
 		*words = g_strdup(family_names[family]);
@@ -2366,10 +2430,25 @@ decide_files(
 	 * anyway, Grab this one): what was set aside then stays so. */
 	if (album->n_formats > 0 && !target->grab_set_aside) {
 		g_autofree gchar *words = NULL;
+		AxisMusicFormat is = AXIS_MUSIC_FORMAT_NONE;
+		gint kbps = 0;
 
 		if (!profile_takes(album, files, audio, family, &words)) {
 			refuse(verdict, "Its files are %s, which the format profile %s does not take.", words,
 				album->profile != NULL ? album->profile : "of the album");
+			return;
+		}
+		if (below_grab(album, files, audio, family, &is, &kbps)) {
+			g_autofree gchar *what = family == FAMILY_MP3 ? g_strdup_printf("MP3 at %d kbit/s on average", kbps) :
+				is == AXIS_MUSIC_FORMAT_FLAC || is == AXIS_MUSIC_FORMAT_ALAC ? g_strdup_printf("%s at 16 bits",
+				family_names[family]) : g_strdup(family_names[family]);
+
+			refuse(verdict, "Its files are %s; it was offered as %s, which it was taken for. Axis ranks that folder by what "
+				"its files are from now on, and fetches it again only when it is the best that the format profile %s takes.",
+				what, axis_music_format_label(album->grabbed_as), album->profile != NULL ? album->profile : "of the album");
+			verdict->no_block = TRUE;
+			album->found_as = is;
+			album->found_kbps = family == FAMILY_MP3 || family == FAMILY_AAC ? kbps : 0;
 			return;
 		}
 	}
@@ -3121,6 +3200,30 @@ replace_go_on(
 	verdict->outcome = AXIS_IMPORT_ALBUM_TAKE;
 }
 
+/* What the files of the folder of Soulseek's that @grab_id fetched were found to
+ * be, for the searches after this.  Before the refusal: without it, the refusal
+ * would be one of the folder itself, for good. */
+static void
+note_found(
+	AxisMusic               *self,
+	gint64                   grab_id,
+	const Album             *album,
+	AxisImportAlbumVerdict  *verdict
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grab = int_text(grab_id);
+	g_autofree gchar *format = axis_music_format_key(album->found_as);
+	g_autofree gchar *kbps = album->found_kbps > 0 ? int_text(album->found_kbps) : NULL;
+	const gchar *params[3] = { grab, format, kbps };
+
+	if (axis_db_pool_exec(self->pool, "UPDATE music_soulseek_fetch SET found_format = $2, found_kbps = $3::integer"
+	        " WHERE grab_id = $1::bigint", 3, params, NULL, &error))
+		return;
+	g_warning("music: what the files of a folder from Soulseek are could not be recorded: %s", error->message);
+	hold(verdict, "music_not_noted", g_strdup("What its files are could not be recorded. Retry the import."));
+	verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
+}
+
 static void
 album_decide(
 	gpointer                    data,
@@ -3133,9 +3236,11 @@ album_decide(
 	Album *album = target->owner_data;
 	const gchar *code;
 
-	(void)data;
+	album->found_as = AXIS_MUSIC_FORMAT_NONE;
 	if (album->replace == NULL) {
 		decide_files(target, files, n_files, overrides, verdict);
+		if (album->found_as != AXIS_MUSIC_FORMAT_NONE)
+			note_found(data, target->grab_id, album, verdict);
 		return;
 	}
 	/* Replacing the album's files (task 8.15): only files that surely are the
@@ -3146,6 +3251,8 @@ album_decide(
 		return;
 	}
 	decide_files(target, files, n_files, NULL, verdict);
+	if (album->found_as != AXIS_MUSIC_FORMAT_NONE)
+		note_found(data, target->grab_id, album, verdict);
 	code = verdict->code;
 	if (verdict->outcome == AXIS_IMPORT_ALBUM_TAKE)
 		replace_pair(album, files, n_files, verdict);

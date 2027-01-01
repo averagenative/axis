@@ -346,6 +346,10 @@ axis_download_magnet_parse(
 	const gchar **problem
 );
 
+/* Whether a release that is sent in several steps is still wanted, asked before
+ * each step but the first (AxisDownloadRequest.go_on). */
+typedef gboolean (*AxisDownloadGoOn)(gpointer data, gchar **why);
+
 /* @text cleaned for a name or a message: valid UTF-8, no control
  * characters, space collapsed, at most @max_chars characters; %NULL when
  * nothing is left. */

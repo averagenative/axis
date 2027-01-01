@@ -133,6 +133,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_SOULSEEK_FETCHES, AXIS_SETTING_INTEGER, "Soulseek folders in a day",
 	  "The most folders that Axis asks people on Soulseek for in a day (UTC). The schedule uses at most half of them.",
 	  AXIS_SETTING_OWN_PAGE, "10", 1, 20, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_QUEUE, AXIS_SETTING_INTEGER, "Wait in a person's queue on Soulseek, in minutes",
+	  "How long a folder may wait in the queue of the person who shares it, with no song coming, before Axis gives it up "
+	  "and takes the next release.", AXIS_SETTING_OWN_PAGE, "120", 15, 720, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_RETRY, AXIS_SETTING_INTEGER, "Days before a failed Soulseek folder is tried again",
+	  "How long a folder that failed by its person's fault is not taken again, and how long a person whose folders failed "
+	  "three times is not asked.", AXIS_SETTING_OWN_PAGE, "7", 1, 90, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (2,880, one every 1.25 seconds), so that your searches and the recognition of your music go on while "

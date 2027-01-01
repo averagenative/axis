@@ -42,7 +42,7 @@
 
 #include "modules/music/axis-music-private.h"
 #include "modules/music/axis-music-format.h"
-#include "modules/music/axis-music-soulseek.h"
+#include "modules/music/axis-music-soulseek-private.h"
 #include "modules/music/axis-music-words.h"
 
 #include <string.h>
@@ -100,6 +100,10 @@ typedef struct
 	gint64            hold_until_us;
 	gint64            length_ms;	/* the counted release's, 0 when not known */
 	gint              discs;
+	/* Soulseek's kept answer (kept_of()), read once. */
+	GPtrArray        *kept;		/* AxisMusicSoulseekKept, the best fit first */
+	gboolean          answered;	/* there is one */
+	gchar            *shut;		/* (nullable) why no folder can be fetched now */
 } Album;
 
 static void
@@ -113,6 +117,8 @@ album_free(Album *album)
 	g_clear_pointer(&album->profile, axis_music_profile_free);
 	g_clear_pointer(&album->titles, g_ptr_array_unref);
 	g_clear_pointer(&album->others, g_ptr_array_unref);
+	g_clear_pointer(&album->kept, g_ptr_array_unref);
+	g_free(album->shut);
 	g_free(album);
 }
 
@@ -124,6 +130,8 @@ typedef struct
 	AxisMusicFormat    format;
 	guint              marks;	/* the marks of a kind, without those that are the title's */
 	gboolean           preferred;	/* of a format the profile prefers (own_decide()) */
+	const AxisMusicSoulseekKept *kept;	/* (nullable) the folder of Soulseek's that it is, the album's */
+	guint              place;	/* and its place by its fit */
 } Read;
 
 static void
@@ -179,6 +187,18 @@ axis_music_still_needed(
 	const gchar **why,
 	GError      **error
 ){
+	return axis_music_still_needed_for(self, album_id, 0, by_hand, why, error);
+}
+
+gboolean
+axis_music_still_needed_for(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        grab_id,
+	gboolean      by_hand,
+	const gchar **why,
+	GError      **error
+){
 	g_autoptr(AxisAlbumFacts) facts = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
@@ -190,6 +210,8 @@ axis_music_still_needed(
 	    !axis_db_pool_exec(self->pool, "SELECT " AXIS_MUSIC_COPY_WAITS_SQL("a") " FROM music_album a"
 	        " WHERE a.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
+	if (facts != NULL && grab_id != 0 && facts->grab_id == grab_id)
+		facts->grab_id = 0;
 	*why = not_needed(facts, axis_db_result_get_n_rows(row) > 0 &&
 		g_strcmp0(axis_db_result_get_text(row, 0, 0), "t") == 0, by_hand);
 	return TRUE;
@@ -582,6 +604,65 @@ artist_fits(
 		(album->artist != NULL && axis_music_artists_same(name->artist, album->artist));
 }
 
+/* The folders of Soulseek that are kept for @album. */
+static gboolean
+kept_of(
+	AxisMusic  *self,
+	Album      *album,
+	GError    **error
+){
+	return album->kept != NULL || axis_music_soulseek_kept_now(self, album->album_id, !album->by_switch, &album->kept,
+		&album->answered, &album->shut, error);
+}
+
+/* A folder of Soulseek's: its songs were fitted to the album before it was
+ * kept, which says more than its name could. */
+static void
+read_folder(
+	AxisMusic              *self,
+	Album                  *album,
+	AxisAcquireConsidered  *c,
+	Read                   *read
+){
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	c->match = AXIS_RELEASE_MATCH_NONE;
+	c->matched = -1;
+	if (!kept_of(self, album, &error)) {
+		g_warning("music: a kept answer of Soulseek could not be read: %s", error->message);
+		c->match_text = g_strdup("its folder could not be read");
+		return;
+	}
+	for (i = 0; i < album->kept->len && read->kept == NULL; i++) {
+		const AxisMusicSoulseekKept *kept = g_ptr_array_index(album->kept, i);
+
+		if (kept->folder->id == c->release->id) {
+			read->kept = kept;
+			read->place = i;
+		}
+	}
+	if (read->kept == NULL) {
+		c->match_text = g_strdup("its folder is not kept any more");
+		return;
+	}
+	read->format = read->kept->folder->format;
+	/* (No stranger's text in a key of the blocklist.) */
+	c->name_key = g_strdup(read->kept->folder->key);
+	c->match = AXIS_RELEASE_MATCH_YES;
+	c->matched = 0;
+	c->match_text = read->kept->folder->whole ? g_strdup_printf("its %u songs fit the album's",
+		read->kept->folder->files->len) : g_strdup_printf("the %u songs its peer listed fit the album's, and some are "
+		"missing: its whole folder is read before it is fetched", read->kept->folder->files->len);
+	if (read->kept->folder->found) {
+		gchar *text = g_strdup_printf("%s; its files were %s when it was fetched before, which is less than its sizes give",
+			c->match_text, axis_music_format_label(read->format));
+
+		g_free(c->match_text);
+		c->match_text = text;
+	}
+}
+
 static void
 own_read(
 	gpointer                data,
@@ -599,13 +680,16 @@ own_read(
 	gboolean whole = FALSE;
 	gboolean artist;
 
-	(void)data;
 	(void)titles;
+	c->data = read;
+	c->data_free = (GDestroyNotify)read_free;
+	if (release->protocol == AXIS_DOWNLOAD_SOULSEEK) {
+		read_folder(data, album, c, read);
+		return;
+	}
 	read->name = axis_release_music_parse_for(release->name, album->various ? NULL : album->artist);
 	read->category = axis_music_category_of(release->categories, MIN(release->n_categories,
 		(guint)AXIS_INDEXER_MAX_CATEGORIES));
-	c->data = read;
-	c->data_free = (GDestroyNotify)read_free;
 	c->match = AXIS_RELEASE_MATCH_NONE;
 	c->matched = -1;
 	name = read->name;
@@ -712,6 +796,60 @@ age_days(
 	return (gint)MIN((context->now_us - release->published_us) / ((gint64)86400 * G_USEC_PER_SEC), (gint64)G_MAXINT32);
 }
 
+/* The decision about a folder of Soulseek's: the profile's rules, then whether
+ * it can be fetched now. */
+static AxisQualityVerdict *
+decide_folder(
+	AxisAcquireWant             *want,
+	const AxisAcquireConsidered *c,
+	guint                        index,
+	const AxisAcquireOwnContext *context
+){
+	const Album *album = want->data;
+	Read *read = c->data;
+	const AxisMusicSoulseekKept *kept = read->kept;
+	AxisQualityVerdict *v = axis_quality_verdict_new();
+	AxisMusicJudged judged;
+	AxisMusicJudge judge;
+
+	memset(&judged, 0, sizeof(judged));
+	if (kept == NULL) {
+		g_autofree gchar *text = g_strdup_printf("it cannot be taken: %s", c->match_text);
+
+		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_SAFETY, "soulseek_gone", text);
+	} else {
+		memset(&judge, 0, sizeof(judge));
+		judge.rules = &album->rules;
+		judge.length_ms = album->length_ms;
+		judge.discs = album->discs;
+		judge.wait_since_us = album->wait_since_us;
+		judge.now_us = context->now_us;
+		axis_music_soulseek_folder_judge(kept->folder, &judge, v, &judged);
+		read->preferred = judged.preferred;
+		if (kept->why != NULL && !kept->blocked)
+			axis_quality_verdict_add_reason(v, kept->never ? AXIS_QUALITY_REASON_SAFETY : AXIS_QUALITY_REASON_PROFILE,
+				kept->never ? "soulseek_refused" : "soulseek_peer", kept->why);
+		if (album->shut != NULL) {
+			g_autofree gchar *text = g_strdup_printf("nothing is fetched from Soulseek now: %s", album->shut);
+
+			axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, "soulseek_shut", text);
+		}
+		/* (Another answer of Soulseek is on its way.) */
+		if (v->accepted && !judged.preferred && album->hold_until_us > context->now_us) {
+			axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, AXIS_ACQUIRE_REASON_SOURCE_WAITS,
+				"accepted once Soulseek was asked for a preferred format, within an hour");
+			v->wait_until_us = album->hold_until_us;
+		}
+	}
+	v->keys.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	v->keys.preferred = axis_acquire_kind_order_rank(&context->order, AXIS_DOWNLOAD_SOULSEEK);
+	/* In the place of an age: its place by its fit and its peer's claims. */
+	v->keys.availability = (gint)read->place;
+	v->keys.size = -1;
+	v->keys.index = index;
+	return v;
+}
+
 static AxisQualityVerdict *
 own_decide(
 	gpointer                     data,
@@ -724,7 +862,7 @@ own_decide(
 	Read *read = c->data;
 	const AxisIndexerRelease *release = c->release;
 	AxisMusicJudged judged;
-	AxisQualityVerdict *v = axis_quality_verdict_new();
+	AxisQualityVerdict *v;
 	const AxisReleaseMusic *name = read != NULL && read->name != NULL && read->name->refused == NULL ? read->name :
 		NULL;
 	gint age = age_days(release, context);
@@ -732,6 +870,9 @@ own_decide(
 	guint i;
 
 	(void)data;
+	if (release->protocol == AXIS_DOWNLOAD_SOULSEEK && read != NULL)
+		return decide_folder(want, c, index, context);
+	v = axis_quality_verdict_new();
 	/* The fixed rules: what the name says it is.  A name the music reader
 	 * refuses (too long, or with a control character) says nothing of what
 	 * it is: not this album by a rule no one sets aside, since the rules of
@@ -855,6 +996,34 @@ own_label(const gchar *quality)
 	return axis_music_format_label(AXIS_MUSIC_FORMAT_NONE);
 }
 
+/* What puts one folder of Soulseek before another of its format. */
+static const gchar *
+folder_versus(
+	const Read *best,
+	const Read *next
+){
+	AxisMusicSoulseekBy by = AXIS_MUSIC_SOULSEEK_BY_NOTHING;
+
+	if (best != NULL && best->kept != NULL && next != NULL && next->kept != NULL)
+		(void)axis_music_soulseek_folder_compare(best->kept->folder, next->kept->folder, &by);
+	switch (by) {
+	case AXIS_MUSIC_SOULSEEK_BY_WHOLE:
+		return "listing every song";
+	case AXIS_MUSIC_SOULSEEK_BY_FIT:
+		return "its songs, which fit the album better";
+	case AXIS_MUSIC_SOULSEEK_BY_CLAIMS:
+		return "what its peer says of the files, which agrees with their size";
+	case AXIS_MUSIC_SOULSEEK_BY_SLOT:
+		return "its peer, which has a free slot";
+	case AXIS_MUSIC_SOULSEEK_BY_QUEUE:
+		return "its peer, which has the shorter queue";
+	case AXIS_MUSIC_SOULSEEK_BY_SPEED:
+		return "its peer, which is the faster";
+	default:
+		return "nothing: the two are alike";
+	}
+}
+
 /* Why @best is ranked above @next: the key that decided it. */
 static gchar *
 own_versus(
@@ -878,6 +1047,8 @@ own_versus(
 	case AXIS_QUALITY_KEY_PROTOCOL:
 		return g_strdup("the kind of source preferred in Settings");
 	case AXIS_QUALITY_KEY_AVAILABILITY:
+		if (a->protocol == AXIS_DOWNLOAD_SOULSEEK)
+			return g_strdup(folder_versus(best->data, next->data));
 		if (a->protocol == AXIS_DOWNLOAD_TORRENT)
 			return g_strdup_printf("seeders: %d against %d", a->availability, b->availability);
 		return g_strdup_printf("its age: posted %d days ago against %d", a->availability, b->availability);
@@ -1088,6 +1259,30 @@ soulseek_usable(
 	return axis_music_soulseek_usable(data, usable, error);
 }
 
+/* The kept folders as releases, in the order of their fit. */
+static GPtrArray *
+folder_releases(const GPtrArray *kept)
+{
+	GPtrArray *releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_release_free);
+	guint i;
+
+	for (i = 0; i < kept->len; i++) {
+		const AxisMusicSoulseekKept *one = g_ptr_array_index(kept, i);
+		AxisIndexerRelease *release = axis_indexer_release_new();
+
+		release->id = one->folder->id;
+		release->name = axis_music_soulseek_folder_name(one->folder);
+		release->protocol = AXIS_DOWNLOAD_SOULSEEK;
+		release->size_bytes = one->folder->size;
+		release->indexer_name = g_strdup("Soulseek");
+		release->seeders = -1;
+		release->categories[0] = AXIS_INDEXER_CATEGORY_AUDIO;
+		release->n_categories = 1;
+		g_ptr_array_add(releases, release);
+	}
+	return releases;
+}
+
 /* The album's search, once the indexers' releases are judged: Soulseek is
  * asked when none of them is of a preferred format.  It answers later. */
 static gboolean
@@ -1107,7 +1302,9 @@ soulseek_search(
 	guint i;
 
 	(void)cancellable;
-	result->releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_release_free);
+	if (!kept_of(data, album, error))
+		return FALSE;
+	result->releases = folder_releases(album->kept);
 	result->parts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_search_part_free);
 	result->n_indexers = -1;
 	g_ptr_array_add(result->parts, part);
@@ -1125,11 +1322,14 @@ soulseek_search(
 		return FALSE;
 	album->hold_until_us = asked.hold_until_us;
 	part->later = asked.later;
-	part->not_asked = g_steal_pointer(&asked.not_asked);
-	if (!part->later && part->not_asked == NULL) {
-		if (asked.kept)
-			part->asked = part->kept = TRUE;
-		else
+	if (album->answered && (!part->later || result->releases->len > 0)) {
+		/* What it said last stands for this search, whether or not it is asked
+		 * anew (an answer that held nothing is not worth a word then). */
+		part->asked = part->kept = TRUE;
+		part->n_releases = result->releases->len;
+	} else {
+		part->not_asked = g_steal_pointer(&asked.not_asked);
+		if (!part->later && part->not_asked == NULL)
 			part->not_asked = g_strdup("it is asked only by a search of the schedule or of a person");
 	}
 	axis_music_soulseek_asked_clear(&asked);
@@ -1137,11 +1337,94 @@ soulseek_search(
 	return TRUE;
 }
 
+/* Whether a person can have the folder @release_id now: what its turn at
+ * Soulseek would refuse is refused here, with the reason. */
+static gboolean
+soulseek_reference(
+	gpointer      data,
+	gint64        release_id,
+	gchar       **reference,
+	gboolean     *expired,
+	gchar       **problem,
+	GError      **error
+){
+	AxisMusic *self = data;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GPtrArray) kept = NULL;
+	g_autofree gchar *id = int_text(release_id);
+	g_autofree gchar *shut = NULL;
+	const gchar *params[1] = { id };
+	gboolean answered = FALSE;
+	guint i;
+
+	*reference = NULL;
+	*expired = TRUE;
+	if (!axis_db_pool_exec(self->pool, "SELECT s.album_id FROM music_soulseek_folder f JOIN music_soulseek_search s"
+	        " ON s.id = f.search_id WHERE f.id = $1::bigint AND s.album_id IS NOT NULL", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	if (!axis_music_soulseek_kept_now(self, row_int(row, 0, 0), TRUE, &kept, &answered, &shut, error))
+		return FALSE;
+	for (i = 0; i < kept->len; i++) {
+		const AxisMusicSoulseekKept *one = g_ptr_array_index(kept, i);
+
+		if (one->folder->id != release_id)
+			continue;
+		*expired = FALSE;
+		if (shut != NULL)
+			*problem = g_strdup_printf("nothing is fetched from Soulseek now: %s", shut);
+		else if (one->why != NULL && !one->chosen_ok)
+			*problem = g_strdup(one->why);
+		else
+			*reference = g_strdup(one->folder->key);
+	}
+	return TRUE;
+}
+
+static gboolean
+soulseek_live(
+	gpointer       data,
+	const GArray  *ids,
+	GHashTable   **live,
+	GError       **error
+){
+	AxisMusic *self = data;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GString) list = g_string_new("{");
+	g_autofree gchar *at = NULL;
+	const gchar *params[2];
+	gint64 now = 0;
+	guint i;
+
+	*live = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	for (i = 0; i < ids->len; i++)
+		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
+	g_string_append_c(list, '}');
+	if (!axis_music_soulseek_now(self, NULL, &now, error))
+		return FALSE;
+	at = int_text(now);
+	params[0] = list->str;
+	params[1] = at;
+	/* (A folder kept only for the fetch that waits for it is no one's.) */
+	if (!axis_db_pool_exec(self->pool, "SELECT f.id FROM music_soulseek_folder f JOIN music_soulseek_search s ON s.id ="
+	        " f.search_id WHERE f.id = ANY ($1::bigint[]) AND f.kept_until > " AT("$2") " AND s.kept_until > " AT("$2"), 2,
+	        params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 *key = g_new(gint64, 1);
+
+		*key = row_int(rows, i, 0);
+		g_hash_table_add(*live, key);
+	}
+	return TRUE;
+}
+
 static const AxisAcquireOwnSources own_sources = {
 	soulseek_usable,
 	NULL,	/* search: it is asked after the indexers' releases were judged */
-	NULL,	/* reference and live: slskd, a configured client, fetches */
-	NULL,
+	soulseek_reference,
+	soulseek_live,
 	soulseek_search
 };
 
@@ -1172,7 +1455,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,
 	NULL,
 	claim_check,
-	NULL,
+	axis_music_soulseek_claimed,
 	event,
 	retry,
 	follow_more,
@@ -1186,11 +1469,10 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	&own_sources,	/* Soulseek, asked when the indexers have nothing preferred */
 	TRUE,	/* takes_soulseek */
 	TRUE,	/* blocks_end: music_blocklist.expires_at */
-	/* (A Soulseek folder's turn, and whose fault a failure is, come with the
-	 * table of its fetches: tasks 10.11 to 10.14.) */
-	NULL,	/* sends_later */
-	NULL,	/* claim_waits */
-	NULL	/* own_failure */
+	axis_music_soulseek_sends_later,
+	axis_music_soulseek_claim_waits,
+	axis_music_soulseek_own_failure,
+	axis_music_soulseek_own_refusal
 };
 
 const AxisAcquireOwnerInfo *
@@ -1362,7 +1644,31 @@ axis_music_run_list_again(
 ){
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
 	const gchar *params[2] = { id, "Soulseek" AXIS_ACQUIRE_ANSWERS_LATER };
+	g_autoptr(AxisDbResult) waits = NULL;
+	g_autoptr(GPtrArray) kept = NULL;
+	g_autofree gchar *shut = NULL;
+	gboolean answered = FALSE;
 
+	/* Its folders first: done again after a crash between the two, they are
+	 * there already and the words still wait. */
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM music_soulseek_search w WHERE w.album_id = $1::bigint AND w.for_list"
+	        " AND w.ended_at IS NULL", 1, params, &waits, error))
+		return FALSE;
+	if (self->acquire != NULL && axis_db_result_get_n_rows(waits) == 0) {
+		if (!axis_music_soulseek_kept_now(self, album_id, TRUE, &kept, &answered, &shut, error))
+			return FALSE;
+		if (kept->len > 0) {
+			g_autoptr(GPtrArray) releases = folder_releases(kept);
+			AxisAcquireTarget target;
+			guint added = 0;
+
+			memset(&target, 0, sizeof(target));
+			target.owner_id = album_id;
+			target.by_hand = TRUE;
+			if (!axis_acquire_extend_list(self->acquire, &target, releases, &added, error))
+				return FALSE;
+		}
+	}
 	return axis_db_pool_exec(self->pool, "UPDATE music_search l SET how = left(CASE"
 		"  WHEN strpos(coalesce(l.how, ''), $2::text) > 0 THEN replace(l.how, $2::text, 'Soulseek: ' || a.said)"
 		"  ELSE concat_ws('; ', nullif(l.how, ''), 'Soulseek: ' || a.said) END, 1000)"

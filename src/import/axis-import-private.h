@@ -825,8 +825,10 @@ typedef struct
 	const gchar *code;
 	guint        left;
 	/* The run of an album: its owner refused the download (@summary says
-	 * why), and @record, what the match was (nullable). */
+	 * why), for this grab alone with @no_block; and @record, what the match was
+	 * (nullable). */
 	gboolean     refused;
+	gboolean     no_block;
 	gchar       *record;
 } AxisImportUnitsVerdict;
 

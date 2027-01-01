@@ -21,6 +21,14 @@
 
 G_BEGIN_DECLS
 
+/* A release of a module's own source (AxisAcquireOwnSources), by the module's
+ * own id: no indexer has it. */
+static inline gboolean
+axis_acquire_own_source_gives(AxisDownloadProtocol protocol)
+{
+	return protocol == AXIS_DOWNLOAD_DIRECT || protocol == AXIS_DOWNLOAD_SOULSEEK;
+}
+
 #define AXIS_ACQUIRE_US(column) "(extract(epoch FROM " column ") * 1000000)::bigint"
 
 /* The downloads layer's states of a download still at its client. */

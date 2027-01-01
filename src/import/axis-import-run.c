@@ -10060,8 +10060,8 @@ album_refused(
 	}
 	if (!step(run, "refused", 0, error))
 		return FALSE;
-	text = g_strdup_printf("Refused: %s Axis filed nothing from it, puts the release on the album's blocklist, "
-		"removes the download from its client with its files, and searches again.", said);
+	text = g_strdup_printf("Refused: %s Axis filed nothing from it, %sremoves the download from its client with its files, "
+		"and searches again.", said, run->units.no_block ? "" : "puts the release on the album's blocklist, ");
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
 	params[1] = cut;

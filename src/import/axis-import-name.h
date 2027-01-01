@@ -307,6 +307,14 @@ axis_import_extension(
 	gsize        length
 );
 
+/* Whether @name (bytes) has the extension of an audio file the run of an
+ * album reads (.flac .mp3 .m4a .ogg .opus ...). */
+gboolean
+axis_import_audio_extension(
+	const gchar *name,
+	gsize        length
+);
+
 /**
  * axis_import_program_kind:
  * @name: a file's name (bytes), without its folder

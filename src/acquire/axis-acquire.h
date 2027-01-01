@@ -1181,7 +1181,10 @@ typedef struct
  *   a configured client fetches (an album's Soulseek): asked after the
  *   indexers' releases were judged, with those that can be taken.  It answers
  *   as @search does.  @usable then says nothing of the protocol direct, and
- *   @reference and @live may be %NULL.  What waits with
+ *   the releases that it returns are of the protocol %AXIS_DOWNLOAD_SOULSEEK:
+ *   @live says which of them can still be had, and @reference, for a person's
+ *   grab, whether this one can be had now (any text; the module sends the grab
+ *   itself: sends_later()).  What waits with
  *   %AXIS_ACQUIRE_REASON_SOURCE_WAITS waits for the source's answer, which the
  *   module follows itself: the next search's time is left as it is
  *
@@ -1430,6 +1433,10 @@ typedef struct
 	/* (nullable) What a failure means to the module, into *@own (zeroed). */
 	gboolean (*own_failure)(gpointer data, const AxisAcquireProblem *problem, AxisAcquireOwnFailure *own,
 	                        GError **error);
+	/* (nullable) What it means to the module that the import of the grab
+	 * @grab_id refused its files, none of which was filed, into *@own (zeroed);
+	 * without an answer the release is on the blocklist for good. */
+	gboolean (*own_refusal)(gpointer data, gint64 grab_id, AxisAcquireOwnFailure *own, GError **error);
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -1509,6 +1516,28 @@ gchar **
 axis_acquire_setting_languages(AxisAcquire *self);
 
 /* ── The search-and-grab job ────────────────────────────────────── */
+
+/**
+ * axis_acquire_extend_list:
+ * @releases: (element-type AxisIndexerRelease): of the module's own source
+ * @n_added: (out): how many of them the list did not have
+ *
+ * For a module that decides its releases itself: what its own source answered
+ * after the owner's newest manual search was listed, read, judged and added to
+ * that list, and ranked with its releases, which keep their verdicts and their
+ * order among themselves.  Nobody is asked, nothing is grabbed, and a release
+ * that the list has already is not added again.  A release that was stored has
+ * no category any more, which counts only for the rank of one whose name states
+ * no format.
+ */
+gboolean
+axis_acquire_extend_list(
+	AxisAcquire              *self,
+	const AxisAcquireTarget  *target,
+	const GPtrArray          *releases,
+	guint                    *n_added,
+	GError                  **error
+);
 
 /**
  * axis_acquire_run_search:
@@ -1591,10 +1620,35 @@ typedef enum
 } AxisAcquireGrabResult;
 
 /**
+ * AxisAcquireSending:
+ * @file: (nullable): what the client is given (AxisDownloadRequest.file)
+ * @client_id: the client, 0 for the first that takes the release's protocol
+ * @go_on, @go_on_data: (nullable): AxisDownloadRequest's
+ * @adopt: nothing is sent: only a download that an earlier call sent before the
+ *   daemon's stop is adopted
+ * @hold: a client that is busy, is set up wrong or refuses the key ends
+ *   nothing: the claim stays open, to be sent at a later call (IN_FLIGHT, with
+ *   @failed); and what a client refuses is not put on the blocklist, which is
+ *   then the caller's to do
+ * @failed: (out): the AxisDownloadError that the client, or the downloads layer
+ *   before it, ended with; -1 for none
+ */
+typedef struct
+{
+	GBytes           *file;
+	gint64            client_id;
+	AxisDownloadGoOn  go_on;
+	gpointer          go_on_data;
+	gboolean          adopt;
+	gboolean          hold;
+	gint              failed;
+} AxisAcquireSending;
+
+/**
  * axis_acquire_send_claimed:
  * @target: the owner of the grab
  * @grab_id: a grab that was claimed and not sent (sends_later())
- * @file: (nullable): what its client is given (AxisDownloadRequest.file)
+ * @sending: what is sent, and where
  * @result: (out): SENT when it was handed over, now or by an earlier call
  *   that the daemon's stop cut short (its download is adopted, nothing is
  *   sent again); IN_FLIGHT when there is nothing to send: the grab is
@@ -1613,10 +1667,48 @@ axis_acquire_send_claimed(
 	AxisAcquire              *self,
 	const AxisAcquireTarget  *target,
 	gint64                    grab_id,
-	GBytes                   *file,
+	AxisAcquireSending       *sending,
 	AxisAcquireGrabResult    *result,
 	gchar                   **problem,
 	GError                  **error
+);
+
+/**
+ * axis_acquire_block_closed:
+ * @reason: the entry's reason, and @text why in words
+ * @until_us: when it stops counting, 0 for never
+ *
+ * The release of the grab @grab_id on its owner's blocklist, for a grab that is
+ * closed already; the history says so.  Only an owner with blocks_end may give
+ * an end.
+ */
+gboolean
+axis_acquire_block_closed(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	const gchar  *reason,
+	const gchar  *text,
+	gint64        until_us,
+	GError      **error
+);
+
+/**
+ * axis_acquire_retry_after:
+ * @grab_id: a closed grab
+ * @queued: (out): a search was queued
+ *
+ * The search for the next best after a grab that the module closed or had sent
+ * without success (retry()), once for a grab; none for one that a person chose
+ * from a manual search, which the history says.
+ */
+gboolean
+axis_acquire_retry_after(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	gboolean     *queued,
+	GError      **error
 );
 
 /**

@@ -105,6 +105,7 @@ typedef struct
 	gboolean               answered;	/* one of them answered now, and not from what it kept of an earlier day */
 	AxisAcquireClients     clients;
 	gint64                 search_id;
+	guint                  first_position;	/* of a list that is extended: the place after its last */
 	GPtrArray             *deferred;	/* Deferred */
 	gchar                 *phrase_no_match;
 	gchar                 *phrase_ambiguous;
@@ -253,7 +254,7 @@ typedef struct
 	GPtrArray           *deferred;	/* (nullable) Deferred: a search's own grabs */
 	AxisAcquireWant     *want;
 	GCancellable        *cancellable;
-	gboolean             later;	/* claimed before, sent by axis_acquire_send_claimed() */
+	AxisAcquireSending  *later;	/* (nullable) claimed before, sent by axis_acquire_send_claimed() */
 } GrabSpec;
 
 static void
@@ -481,7 +482,7 @@ record_outcome(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error);
-	if (ok && g->later)
+	if (ok && g->later != NULL)
 		ok = closed_meanwhile(self, conn, g->want->owner_id, grab_id, &closed, error);
 	if (ok && closed && result == AXIS_ACQUIRE_GRAB_SENT && download_id > 0) {
 		/* Given up, or its album's removal, while the client was asked: the
@@ -677,7 +678,11 @@ send_release(
 	gboolean sent;
 
 	memset(&request, 0, sizeof(request));
-	request.client_id = 0;
+	if (g->later != NULL) {
+		request.client_id = g->later->client_id;
+		request.go_on = g->later->go_on;
+		request.go_on_data = g->later->go_on_data;
+	}
 	request.protocol = fetched->protocol;
 	request.file = fetched->file;
 	request.magnet = fetched->magnet;
@@ -687,6 +692,8 @@ send_release(
 	request.title_label = g->want->label;
 	request.module = self->info->module;
 	sent = axis_downloads_add(self->downloads, &request, &download_id, &failure);
+	if (g->later != NULL && failure != NULL && failure->domain == AXIS_DOWNLOAD_ERROR)
+		g->later->failed = failure->code;
 	if (sent || g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNCERTAIN)) {
 		/* Uncertain counts as sent: the downloads layer settles it, and the
 		 * grab stays in flight until it has. */
@@ -704,6 +711,15 @@ send_release(
 		g_propagate_error(error, g_steal_pointer(&failure));
 		return FALSE;
 	}
+	if (g->later != NULL && g->later->hold &&
+	    (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY_PART) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH))) {
+		*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+		*problem = sentence("", failure->message);
+		return TRUE;
+	}
 	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NO_CLIENT)) {
 		*result = AXIS_ACQUIRE_GRAB_NO_CLIENT;
 		*problem = sentence("no download client takes it: ", failure->message);
@@ -719,7 +735,8 @@ send_release(
 	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
 	           g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED)) {
 		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
-		block = "refused";
+		/* (A caller that holds its claims says itself what that means.) */
+		block = g->later != NULL && g->later->hold ? NULL : "refused";
 		*problem = sentence("the download client refused it: ", failure->message);
 	} else {
 		*result = AXIS_ACQUIRE_GRAB_CLIENT_ERROR;
@@ -833,7 +850,7 @@ axis_acquire_send_claimed(
 	AxisAcquire              *self,
 	const AxisAcquireTarget  *target,
 	gint64                    grab_id,
-	GBytes                   *file,
+	AxisAcquireSending       *sending,
 	AxisAcquireGrabResult    *result,
 	gchar                   **problem,
 	GError                  **error
@@ -846,18 +863,19 @@ axis_acquire_send_claimed(
 
 	*problem = NULL;
 	*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+	sending->failed = -1;
 	if (!mark_sending(self, grab_id, TRUE)) {
 		*problem = g_strdup("it is being sent already");
 		return TRUE;
 	}
 	ok = take_claimed(self, target, grab_id, &want, &row, result, problem, error);
-	if (ok && row != NULL) {
+	if (ok && row != NULL && !sending->adopt) {
 		const gchar *forced = axis_db_result_get_text(row, 0, 11);
 
 		memset(&g, 0, sizeof(g));
 		memset(&fetched, 0, sizeof(fetched));
 		g.want = want;
-		g.later = TRUE;
+		g.later = sending;
 		g.spec.name = axis_db_result_get_text(row, 0, 0);
 		axis_download_protocol_from_string(axis_db_result_get_text(row, 0, 1), &g.spec.protocol);
 		axis_db_result_get_int64(row, 0, 2, &g.spec.size_bytes);
@@ -872,7 +890,7 @@ axis_acquire_send_claimed(
 			axis_db_result_get_int64(row, 0, 10, &g.spec.search_id);
 		g.spec.forced = forced != NULL && strcmp(forced, "[]") != 0 ? forced : NULL;
 		fetched.protocol = g.spec.protocol;
-		fetched.file = file != NULL ? g_bytes_ref(file) : NULL;
+		fetched.file = sending->file != NULL ? g_bytes_ref(sending->file) : NULL;
 		ok = send_release(self, &g, grab_id, &fetched, NULL, result, problem, error);
 	}
 	mark_sending(self, grab_id, FALSE);
@@ -1027,8 +1045,10 @@ matched:
 				 * a release its indexer says is another title. */
 				s->self->info->unmatched(s->self->data, s->want, c);
 			}
-			c->name_key = axis_acquire_name_key(c->source_id, release->indexer_id, release->indexer_name,
-				release->name);
+			/* (A module's own source has a key of its own.) */
+			if (c->name_key == NULL)
+				c->name_key = axis_acquire_name_key(c->source_id, release->indexer_id, release->indexer_name,
+					release->name);
 			{
 				const AxisAcquireBlockKey *block = axis_acquire_blocked_by(s->blocklist, c->name_key,
 					release->info_hash);
@@ -1399,7 +1419,7 @@ store_candidate_rows(
 		JsonNode *why = json != NULL ? json_from_string(json, NULL) : NULL;
 
 		json_builder_begin_object(builder);
-		member_int(builder, "position", first + i);
+		member_int(builder, "position", s->first_position + first + i);
 		member_int(builder, "release_id", r->id);
 		member_int(builder, "source_id", c->source_id);
 		member_text(builder, "name", r->name);
@@ -1450,6 +1470,7 @@ store_candidate_rows(
 
 		axis_db_result_get_int64(inserted, i, 0, &id);
 		axis_db_result_get_int64(inserted, i, 1, &position);
+		position -= s->first_position;
 		if (position < (gint64)first || position >= (gint64)first + n) {
 			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
 				"a stored release came back with a position that was not sent");
@@ -2047,6 +2068,11 @@ ask_own_sources(
 				part->n_releases, part->n_releases == 1 ? "release" : "releases");
 			answered = TRUE;
 			s->answered = s->answered || !part->kept;
+			/* (What was kept is read, and it is asked anew.) */
+			if (part->later) {
+				g_string_append_printf(s->how, "; %s" AXIS_ACQUIRE_ANSWERS_LATER, part->name);
+				later = TRUE;
+			}
 		} else if (part->not_asked != NULL) {
 			g_string_append_printf(s->how, "%s%s not asked, %s", s->how->len > 0 ? "; " : "", part->name,
 				part->not_asked);
@@ -2516,6 +2542,16 @@ try_grabs(
 	return TRUE;
 }
 
+static gchar *
+listed_text(
+	const AxisAcquireWant *want,
+	guint                  n,
+	guint                  acceptable
+){
+	return g_strdup_printf("%u %s found, %u acceptable under the profile %s. Nothing is grabbed by itself: "
+		"an administrator chooses one.", n, n == 1 ? "release was" : "releases were", acceptable, want->profile_name);
+}
+
 gboolean
 axis_acquire_run_search(
 	AxisAcquire              *self,
@@ -2707,9 +2743,7 @@ axis_acquire_run_search(
 			text = g_strdup_printf("No release was found.%s A manual search grabs nothing by itself.",
 				off_origin_note(&s));
 		else
-			text = g_strdup_printf("%u %s found, %u acceptable under the profile %s. Nothing is grabbed by itself: "
-				"an administrator chooses one.", s.considered->len, s.considered->len == 1 ? "release was" :
-				"releases were", acceptable, s.want->profile_name);
+			text = listed_text(s.want, s.considered->len, acceptable);
 	} else if (s.considered->len == 0) {
 		outcome = "nothing_found";
 		text = g_strdup_printf("No release was found.%s", off_origin_note(&s));
@@ -2831,6 +2865,264 @@ out:
 	search_clear(&s);
 	if (report_out != NULL)
 		*report_out = report;
+	return ok;
+}
+
+/* ── What came after a list was made ────────────────────────────── */
+
+static AxisAcquireConsidered *
+considered_of(
+	AxisAcquire                *self,
+	AxisAcquireWant            *want,
+	const GPtrArray            *blocklist,
+	const AxisAcquireCandidate *candidate,
+	AxisIndexerRelease         *release
+);
+
+/* The owner's newest list: its id, 0 for none, and the place after its last. */
+static gboolean
+newest_list(
+	Search     *s,
+	AxisDbConn *conn,
+	gchar     **outcome_text,
+	gboolean   *listed,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *owner = axis_acquire_int_text(s->want->owner_id);
+	g_autofree gchar *sql = axis_acquire_sql(s->self, "SELECT l.id, (SELECT coalesce(max(c.position) + 1, 0) FROM %C c"
+		" WHERE c.search_id = l.id), l.outcome_text, l.outcome = 'listed' FROM %S l WHERE l.%O = $1::bigint"
+		" AND l.cause = 'list' AND l.finished_at IS NOT NULL ORDER BY l.id DESC LIMIT 1 FOR UPDATE OF l");
+	const gchar *params[1];
+	gint64 first = 0;
+
+	params[0] = owner;
+	if (!axis_db_conn_exec(conn, sql, 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	axis_db_result_get_int64(row, 0, 0, &s->search_id);
+	axis_db_result_get_int64(row, 0, 1, &first);
+	s->first_position = (guint)first;
+	*outcome_text = g_strdup(axis_db_result_get_text(row, 0, 2));
+	axis_db_result_get_boolean(row, 0, 3, listed);
+	return TRUE;
+}
+
+/* A release that was stored, read and decided again for its ranking keys
+ * alone: its verdict stays what its list says. */
+static AxisAcquireConsidered *
+stored_keys(
+	Search                      *s,
+	const AxisAcquireCandidate  *candidate,
+	const AxisAcquireOwnContext *own,
+	AxisIndexerRelease          *release
+){
+	AxisAcquireConsidered *c = considered_of(s->self, s->want, s->blocklist, candidate, release);
+
+	g_clear_pointer(&c->match_text, g_free);
+	g_clear_pointer(&c->name_key, g_free);
+	s->self->info->own->read(s->self->data, s->want, s->titles, c);
+	c->own_verdict = s->self->info->own->decide(s->self->data, s->want, c, (guint)candidate->position, own);
+	c->verdict = c->own_verdict;
+	c->candidate_id = candidate->id;
+	c->rank = candidate->rank;
+	return c;
+}
+
+static gint
+compare_stored_rank(
+	gconstpointer a,
+	gconstpointer b
+){
+	const AxisAcquireConsidered *x = *(const AxisAcquireConsidered *const *)a;
+	const AxisAcquireConsidered *y = *(const AxisAcquireConsidered *const *)b;
+
+	return x->rank < y->rank ? -1 : x->rank > y->rank ? 1 : 0;
+}
+
+/* Every accepted release of the list with its rank: those it had keep their
+ * order, and each new one comes before the first that it is better than. */
+static gboolean
+rank_again(
+	Search          *s,
+	AxisDbConn      *conn,
+	GPtrArray       *ranked,
+	guint           *n_accepted,
+	GError         **error
+){
+	g_autoptr(GPtrArray) fresh = g_ptr_array_new();
+	g_autofree gchar *sql = axis_acquire_sql(s->self, "UPDATE %C SET rank = $2::integer WHERE id = $1::bigint");
+	guint i;
+	guint k;
+
+	for (i = 0; i < s->considered->len; i++) {
+		AxisAcquireConsidered *c = g_ptr_array_index(s->considered, i);
+
+		if (c->accepted)
+			g_ptr_array_add(fresh, c);
+	}
+	g_ptr_array_sort(ranked, compare_stored_rank);
+	g_ptr_array_sort(fresh, compare_rank);
+	for (i = 0, k = 0; i < fresh->len; i++, k++) {
+		AxisAcquireConsidered *c = g_ptr_array_index(fresh, i);
+
+		for (; k < ranked->len && compare_rank(&c, &g_ptr_array_index(ranked, k)) > 0; k++)
+			;
+		g_ptr_array_insert(ranked, (gint)k, c);
+	}
+	for (i = 0; i < ranked->len; i++) {
+		AxisAcquireConsidered *c = g_ptr_array_index(ranked, i);
+		g_autofree gchar *id = axis_acquire_int_text(c->candidate_id);
+		g_autofree gchar *rank = axis_acquire_int_text(i + 1);
+		const gchar *params[2];
+
+		params[0] = id;
+		params[1] = rank;
+		if (!axis_db_conn_exec(conn, sql, 2, params, NULL, error))
+			return FALSE;
+	}
+	*n_accepted = ranked->len;
+	return TRUE;
+}
+
+/* The list's own words, with what it said of an indexer that did not answer. */
+static gchar *
+extended_text(
+	const AxisAcquireWant *want,
+	guint                  n,
+	guint                  acceptable,
+	const gchar           *before,
+	gboolean               listed
+){
+	static const gchar other[] = " (Not every indexer answered: ";
+	g_autofree gchar *text = listed_text(want, n, acceptable);
+	const gchar *more = before != NULL ? strstr(before, other) : NULL;
+
+	if (more != NULL)
+		return g_strconcat(text, more, NULL);
+	/* (A list that failed for its indexers' sake has some now.) */
+	return listed || before == NULL ? g_steal_pointer(&text) : g_strdup_printf("%s (%s)", text, before);
+}
+
+gboolean
+axis_acquire_extend_list(
+	AxisAcquire              *self,
+	const AxisAcquireTarget  *target,
+	const GPtrArray          *releases,
+	guint                    *n_added,
+	GError                  **error
+){
+	g_autoptr(GPtrArray) stored = NULL;
+	g_autoptr(GPtrArray) ranked = g_ptr_array_new();
+	g_autoptr(GPtrArray) old = g_ptr_array_new_with_free_func((GDestroyNotify)considered_free);
+	g_autofree AxisIndexerRelease *rebuilt = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *before = NULL;
+	AxisIndexerSearchResult *result;
+	AxisAcquireTarget own = *target;
+	AxisAcquireOwnContext context;
+	const gchar *skipped = NULL;
+	gboolean listed = FALSE;
+	gboolean ok;
+	guint n_accepted = 0;
+	AxisDbConn *conn;
+	Around around;
+	Search s;
+	guint i;
+	guint k;
+
+	*n_added = 0;
+	g_return_val_if_fail(self->info->own != NULL, FALSE);
+	own.by_hand = TRUE;
+	memset(&s, 0, sizeof(s));
+	s.self = self;
+	s.cause = "list";
+	s.now_us = g_get_real_time();
+	s.results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_search_result_free);
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		search_clear(&s);
+		return FALSE;
+	}
+	ok = self->info->load(self->data, conn, &own, &s.want, &skipped, error) && (s.want == NULL ||
+		axis_acquire_store_block_keys(self, conn, s.want->owner_id, &s.blocklist, error));
+	axis_db_pool_release(self->pool, conn);
+	if (!ok || s.want == NULL || skipped != NULL || !s.want->profile_usable)
+		goto out;
+	axis_indexer_request_init(&s.request, AXIS_INDEXER_QUERY_FILM);
+	ok = self->info->prepare(self->data, s.want, NULL, &s.request, &s.titles, &problem, error);
+	if (!ok || problem != NULL || s.titles == NULL || s.titles->len == 0)
+		goto out;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		ok = FALSE;
+		goto out;
+	}
+	ok = axis_db_conn_begin(conn, error) && newest_list(&s, conn, &before, &listed, error) && (s.search_id == 0 ||
+		axis_acquire_store_candidates(self, conn, s.search_id, &stored, error));
+	if (!ok || s.search_id == 0)
+		goto undo;
+	/* What it has already is not added twice. */
+	result = g_new0(AxisIndexerSearchResult, 1);
+	result->releases = g_ptr_array_new();
+	g_ptr_array_add(s.results, result);
+	for (i = 0; i < releases->len; i++) {
+		AxisIndexerRelease *release = g_ptr_array_index(releases, i);
+		gboolean known = FALSE;
+
+		for (k = 0; k < stored->len && !known; k++) {
+			const AxisAcquireCandidate *c = g_ptr_array_index(stored, k);
+
+			known = c->protocol == release->protocol && c->release_id == release->id;
+		}
+		if (!known)
+			g_ptr_array_add(result->releases, release);
+	}
+	if (result->releases->len == 0)
+		goto undo;
+	read_releases(&s);
+	decide(&s);
+	around_init(self, s.now_us, &around);
+	memset(&context, 0, sizeof(context));
+	context.order = around.order;
+	context.retention_days = around.retention_days;
+	context.now_us = s.now_us;
+	around_clear(&around);
+	rebuilt = g_new0(AxisIndexerRelease, MAX(stored->len, 1));
+	for (i = 0; i < stored->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(stored, i);
+
+		if (!c->accepted)
+			continue;
+		g_ptr_array_add(old, stored_keys(&s, c, &context, &rebuilt[i]));
+		g_ptr_array_add(ranked, g_ptr_array_index(old, old->len - 1));
+	}
+	ok = store_candidates(&s, conn, error) && rank_again(&s, conn, ranked, &n_accepted, error);
+	if (ok) {
+		g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %S SET n_found = $2::integer, n_accepted = $3::integer,"
+			" outcome = 'listed', outcome_text = $4 WHERE id = $1::bigint");
+		g_autofree gchar *id = axis_acquire_int_text(s.search_id);
+		g_autofree gchar *found = axis_acquire_int_text(stored->len + s.considered->len);
+		g_autofree gchar *accepted = axis_acquire_int_text(n_accepted);
+		g_autofree gchar *whole = extended_text(s.want, stored->len + s.considered->len, n_accepted, before, listed);
+		g_autofree gchar *text = axis_acquire_text_cut(whole, 2000);
+		const gchar *params[4];
+
+		params[0] = id;
+		params[1] = found;
+		params[2] = accepted;
+		params[3] = text;
+		ok = axis_db_conn_exec(conn, sql, 4, params, NULL, error);
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	if (ok)
+		*n_added = s.considered->len;
+undo:
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+out:
+	search_clear(&s);
 	return ok;
 }
 
@@ -3281,7 +3573,7 @@ axis_acquire_grab_stored(
 		*result = AXIS_ACQUIRE_GRAB_OFFLINE;
 		goto out;
 	}
-	if (candidate->protocol == AXIS_DOWNLOAD_DIRECT) {
+	if (axis_acquire_own_source_gives(candidate->protocol)) {
 		g_autofree gchar *reference = NULL;
 		gboolean expired = FALSE;
 

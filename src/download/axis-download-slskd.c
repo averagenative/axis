@@ -501,10 +501,47 @@ settle_batch(
 	return not_taken(conn, parts, n, why, error);
 }
 
+/* Every check of a request again after the wait of @wait_ms before it, whether
+ * it is the next disc's or slskd was busy at the last: slskd is logged in, and
+ * the caller still wants it.  %FALSE, with what slskd has of the @n batches so
+ * far taken back: with BUSY when that is none, so that nothing was asked of
+ * anyone, else UNDONE. */
+static gboolean
+may_go_on(
+	AxisDownloadConn           *conn,
+	const AxisDownloadRelease  *release,
+	const AxisSlskdRefPart     *parts,
+	guint                       n,
+	guint                       wait_ms,
+	GError                    **error
+){
+	g_autoptr(AxisSlskdState) state = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *stop = NULL;
+	gint code = n == 0 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_UNDONE;
+
+	if (!axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, wait_ms), &local))
+		return not_taken(conn, parts, n, g_steal_pointer(&local), error);
+	if (!read_state(conn, &state, &local)) {
+		if (n == 0 && !g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED))
+			return fail(error, code, "slskd was busy, and then did not say whether it is logged in to Soulseek");
+		return not_taken(conn, parts, n, g_steal_pointer(&local), error);
+	}
+	if (!state->logged_in)
+		return not_taken(conn, parts, n, g_error_new_literal(AXIS_DOWNLOAD_ERROR, code, n == 0 ?
+			"slskd was busy, and then not logged in to Soulseek" :
+			"slskd lost its login to Soulseek before it had every disc"), error);
+	if (release->go_on != NULL && !release->go_on(release->go_on_data, &stop))
+		return not_taken(conn, parts, n, g_error_new(AXIS_DOWNLOAD_ERROR, code, "it was ended before slskd had %s: %s",
+			n == 0 ? "it" : "every disc", stop != NULL ? stop : "it is not wanted now"), error);
+	return TRUE;
+}
+
 /* One batch, the last of @n, is sent; %TRUE once slskd has every file of it. */
 static gboolean
 send_batch(
 	AxisDownloadConn            *conn,
+	const AxisDownloadRelease   *release,
 	const AxisSlskdDescription  *description,
 	const AxisSlskdRefPart      *parts,
 	guint                        n,
@@ -571,11 +608,13 @@ send_batch(
 			return not_taken(conn, parts, n - 1, why, error);
 		case 429:
 			if (busy++ < AXIS_SLSKD_BUSY_TRIES) {
-				if (axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, AXIS_SLSKD_BUSY_WAIT_MS), &why))
+				if (may_go_on(conn, release, parts, n - 1, AXIS_SLSKD_BUSY_WAIT_MS, error))
 					continue;
-				return not_taken(conn, parts, n - 1, why, error);
+				return FALSE;
 			}
-			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY, "slskd is busy with other requests");
+			/* (With an earlier disc taken back it is not as if nothing was asked.) */
+			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, n == 1 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_BUSY_PART,
+				"slskd is busy with other requests");
 			return not_taken(conn, parts, n - 1, why, error);
 		default:
 			/* 409 (an earlier try made it), 500, no answer, or anything else. */
@@ -612,19 +651,10 @@ slskd_add(
 		return FALSE;
 
 	for (i = 0; i < n; i++) {
-		if (i > 0) {
-			g_autoptr(AxisSlskdState) state = NULL;
-			GError *why = NULL;
-
-			/* One disc's folder reaches the peer at a time. */
-			if (!axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, AXIS_SLSKD_BATCH_GAP_MS), &why) ||
-			    !read_state(conn, &state, &why))
-				return not_taken(conn, parts, i, why, error);
-			if (!state->logged_in)
-				return not_taken(conn, parts, i, g_error_new_literal(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE,
-					"slskd lost its login to Soulseek before it had every disc"), error);
-		}
-		if (!send_batch(conn, description, parts, i + 1, category, error))
+		/* One disc's folder reaches the peer at a time. */
+		if (i > 0 && !may_go_on(conn, release, parts, i, AXIS_SLSKD_BATCH_GAP_MS, error))
+			return FALSE;
+		if (!send_batch(conn, release, description, parts, i + 1, category, error))
 			return FALSE;
 	}
 	*client_ref = g_steal_pointer(&ref);
@@ -1138,17 +1168,19 @@ typedef enum
 	CALL_CANCEL,
 	CALL_ANSWERS,
 	CALL_DELETE,
-	CALL_FOLDER
+	CALL_FOLDER,
+	CALL_FETCH
 } CallKind;
 
 typedef struct
 {
 	CallKind         which;
 	const gchar     *id;
-	const gchar     *text;	/* the query, or the folder */
+	const gchar     *text;	/* the query, the folder, or a download's identifier */
 	const gchar     *user;
 	AxisSlskdAnswer  answer;
 	gpointer         found;	/* by the kind of the call */
+	guint            files;	/* of a download: as many as were asked for */
 } Call;
 
 static GBytes *
@@ -1204,6 +1236,34 @@ own_answer(
 	}
 }
 
+/* The batches of a download, as slskd has them now. */
+static gboolean
+fetch_call(
+	AxisDownloadConn  *conn,
+	Call              *call,
+	GError           **error
+){
+	g_autoptr(GPtrArray) batches = g_ptr_array_new_with_free_func((GDestroyNotify)axis_slskd_batch_free);
+	AxisSlskdRefPart parts[AXIS_SLSKD_MAX_PARTS];
+	guint n = axis_slskd_ref_parse(call->text, parts);
+	guint i;
+
+	if (n == 0)
+		return fail(error, AXIS_DOWNLOAD_ERROR_INVALID, "that is not an identifier of Axis's batches");
+	for (i = 0; i < n; i++) {
+		AxisSlskdBatch *batch = NULL;
+
+		if (!read_batch(conn, parts[i].batch, &batch, error))
+			return FALSE;
+		call->files += parts[i].files;
+		if (batch != NULL)
+			g_ptr_array_add(batches, batch);
+	}
+	call->found = g_steal_pointer(&batches);
+	call->answer = AXIS_SLSKD_ANSWER_OK;
+	return TRUE;
+}
+
 static gboolean
 search_call(
 	AxisDownloads              *self,
@@ -1228,6 +1288,8 @@ search_call(
 	(void)target;
 	if (kind != &slskd_kind)
 		return fail(error, AXIS_DOWNLOAD_ERROR_INVALID, "that download client is not slskd");
+	if (call->which == CALL_FETCH)
+		return fetch_call(conn, call, error);
 	switch (call->which) {
 	case CALL_STATE:
 	case CALL_ACCOUNT:
@@ -1265,6 +1327,8 @@ search_call(
 			axis_download_conn_wait_ms(conn, AXIS_SLSKD_LISTING_LIMIT_MS), &answer, &local);
 		break;
 	}
+	case CALL_FETCH:
+		break;
 	}
 	if (!ok) {
 		if (own_answer(conn, call, local))
@@ -1451,5 +1515,26 @@ axis_slskd_folder_list(
 	if (!run(downloads, client_id, cancellable, &call, answer, error))
 		return FALSE;
 	*folders = call.found;
+	return TRUE;
+}
+
+gboolean
+axis_slskd_fetch_read(
+	AxisDownloads  *downloads,
+	gint64          client_id,
+	GCancellable   *cancellable,
+	const gchar    *client_ref,
+	GPtrArray     **batches,
+	guint          *files,
+	GError        **error
+){
+	Call call = { .which = CALL_FETCH, .text = client_ref };
+
+	*batches = NULL;
+	*files = 0;
+	if (!run(downloads, client_id, cancellable, &call, NULL, error))
+		return FALSE;
+	*batches = call.found;
+	*files = call.files;
 	return TRUE;
 }

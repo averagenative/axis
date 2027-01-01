@@ -32,32 +32,6 @@
 
 #include <json-glib/json-glib.h>
 
-/* The extensions of the audio files the run of an album reads. */
-static const gchar *const audio_extensions[] = {
-	".flac", ".mp3", ".m4a", ".aac", ".alac", ".ogg", ".oga", ".opus", ".wav", ".wv", ".ape", ".aif", ".aiff",
-	".wma", ".mka", NULL
-};
-
-gboolean
-axis_import_audio_extension(
-	const gchar *name,
-	gsize        length
-){
-	g_autofree gchar *ext = NULL;
-	guint i;
-
-	if (name == NULL)
-		return FALSE;
-	ext = axis_import_extension(name, length);
-	if (ext == NULL)
-		return FALSE;
-	for (i = 0; audio_extensions[i] != NULL; i++) {
-		if (strcmp(ext, audio_extensions[i]) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
 void
 axis_import_album_track_free(AxisImportAlbumTrack *track)
 {
@@ -341,6 +315,7 @@ axis_import_album_decide(
 	expect->owner->album_decide(expect->owner_data, expect->target, (const AxisImportAlbumFile *)(gpointer)files->data,
 		files->len, expect->overrides, &said);
 	verdict->left = said.left;
+	verdict->no_block = said.no_block;
 	verdict->record = g_steal_pointer(&said.record);
 	if (said.outcome == AXIS_IMPORT_ALBUM_TAKE) {
 		for (i = 0; i < said.tracks->len; i++) {
