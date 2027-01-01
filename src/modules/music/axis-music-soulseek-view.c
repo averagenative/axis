@@ -68,6 +68,7 @@ axis_music_soulseek_ban_free(AxisMusicSoulseekBan *ban)
 		return;
 	g_free(ban->key);
 	g_free(ban->user);
+	g_free(ban->shown);
 	g_free(ban->words);
 	g_free(ban);
 }
@@ -94,7 +95,13 @@ axis_music_soulseek_bans(
 
 		ban->key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, axis_db_result_get_text(rows, i, 0), -1);
 		ban->user = g_strdup(axis_db_result_get_text(rows, i, 0));
-		ban->words = axis_db_result_is_null(rows, i, 1) ? NULL : g_strdup(axis_db_result_get_text(rows, i, 1));
+		/* (What reads slskd's answers lets no such character through: this is
+		 * for a row that came otherwise.  The name stands in sentences.) */
+		ban->shown = axis_download_text_clean(ban->user, 300);
+		if (ban->shown == NULL)
+			ban->shown = g_strdup("(a name that cannot be shown)");
+		ban->words = axis_db_result_is_null(rows, i, 1) ? NULL : axis_download_text_clean(axis_db_result_get_text(rows, i, 1),
+			1000);
 		ban->banned_us = row_int(rows, i, 2);
 		g_ptr_array_add(*bans, ban);
 	}

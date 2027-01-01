@@ -346,7 +346,8 @@ typedef struct
 {
 	gchar  *key;	/* what an address names them by: nothing of their name */
 	gchar  *user;
-	gchar  *words;
+	gchar  *shown;	/* their name for a page: no character that turns the text around it */
+	gchar  *words;	/* as shown */
 	gint64  banned_us;
 } AxisMusicSoulseekBan;
 

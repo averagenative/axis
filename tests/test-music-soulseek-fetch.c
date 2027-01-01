@@ -3726,6 +3726,22 @@ test_refused_later_disc(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(number(fx, "SELECT fetch_failures FROM music_soulseek_source"), ==, 1);
 }
 
+/* A try of which slskd had a disc, and that it ends as no fault of a release's,
+ * keeps its record: what slskd makes of that disc later is looked for by it. */
+static void
+test_r3_part_recorded(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .discs = 3 };
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)grabbed_from(fx, &one, 1, "manual", "peer one:");
+	axis_test_slskd_plan(fx->slskd, 201, -1, NULL);
+	axis_test_slskd_plan(fx->slskd, 401, -2, NULL);
+	go(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 1);
+}
+
 /* slskd that says that a peer is offline works: its failures before are not in a
  * row with the next. */
 static void
@@ -4192,6 +4208,18 @@ test_r3_claim_waits(Fixture *fx, gconstpointer data)
 	g_thread_join(thread);
 	g_assert_true(c.claimed);
 	g_assert_no_error(error);
+	/* Nor does the follower ask for an import of it. */
+	{
+		gint64 asked = 0;
+		gboolean created = TRUE;
+
+		g_assert_true(axis_db_conn_begin(conn, &error));
+		g_assert_true(axis_import_request(fx->import, conn, "music", c.download_id, &asked, &created, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_db_conn_rollback(conn, &error));
+		g_assert_cmpint(asked, ==, 0);
+		g_assert_false(created);
+	}
 	axis_db_pool_release(pool, conn);
 
 	/* A claim that Axis's stop left ends by itself. */
@@ -4447,6 +4475,7 @@ main(int argc, char **argv)
 	ADD("review3/given-while-removed", test_r3_given_while_removed);
 	ADD("review3/claim-waits", test_r3_claim_waits);
 	AXIS_TEST_ADD_DB_CASE("/music/soulseek/review3/given-after-all", Fixture, "fails", test_r3_given_while_removed);
+	ADD("review3/part-recorded", test_r3_part_recorded);
 	ADD("review3/replace", test_r3_replace);
 	ADD("review3/busy-later-all-day", test_r3_busy_later_all_day);
 	AXIS_TEST_ADD_DB_CASE("/music/soulseek/review3/replace-lesser", Fixture, "lesser", test_r3_replace);

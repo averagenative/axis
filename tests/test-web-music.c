@@ -15992,6 +15992,14 @@ test_soulseek_stop_page(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE stopped_at IS NOT NULL"), ==, 1);
 
 	s->slskd->logged_in = TRUE;
+	/* Nor while Axis could not file what it fetches: the test says so. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", NULL));
+	reply = post_as(fx, fx->admin, SOULSEEK_BASE "/stop", SOULSEEK_BASE "/stop", NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Axis cannot use slskd as it is now, so Soulseek stays stopped.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE stopped_at IS NOT NULL"), ==, 1);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", NULL));
 	post_goes(fx, SOULSEEK_BASE "/stop", SOULSEEK_BASE "/test", "from=stop", SOULSEEK_BASE "/stop?done=tested");
 	reply = page_of(fx, SOULSEEK_BASE "/stop?done=tested", 200);
 	assert_contains(reply.body, "The connection works, and slskd is logged in to Soulseek.");
@@ -16055,6 +16063,15 @@ test_soulseek_one_notice(Fixture *fx, gconstpointer data)
 	g_assert_false(soulseek_on(fx));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE stopped_at IS NOT NULL"), ==, 1);
 	s->slskd->logged_in = TRUE;
+	/* Nor does confirming the account end a stop, or switch anything on. */
+	{
+		g_autofree gchar *account = g_strdup_printf("account=" AXIS_TEST_SLSKD_ACCOUNT "&client=%" G_GINT64_FORMAT,
+			s->client_id);
+
+		post_goes(fx, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", account, SOULSEEK_BASE "/stop");
+		g_assert_false(soulseek_on(fx));
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE stopped_at IS NOT NULL"), ==, 1);
+	}
 	post_goes(fx, SOULSEEK_BASE "/stop", SOULSEEK_BASE "/stop", NULL,
 		SOULSEEK_CARD "?done=soulseek-resumed&at=soulseek#soulseek");
 	g_assert_true(soulseek_on(fx));
@@ -16115,6 +16132,8 @@ test_soulseek_allow_again(Fixture *fx, gconstpointer data)
 	save_page("soulseek-allow.html", reply.body);
 	assert_contains(reply.body, "banned your account on ");
 	assert_contains(reply.body, "and may ban it again.");
+	assert_contains(reply.body, "&amp;mock peer again?");
+	assert_lacks(reply.body, "\342\200\256");
 	assert_lacks(reply.body, "<b onclick");
 	assert_lacks(reply.body, "<script>alert");
 	axis_test_reply_clear(&reply);
@@ -16132,6 +16151,45 @@ test_soulseek_allow_again(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = page_of(fx, SOULSEEK_BASE "/allow?peer=x", 404);
 	axis_test_reply_clear(&reply);
+	soulseek_end(s);
+}
+
+/* Who is no administrator changes nothing of it and sees none of its pages. */
+static void
+test_soulseek_admins_only(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	g_autofree gchar *client = g_strdup_printf("on=yes&account=" AXIS_TEST_SLSKD_ACCOUNT "&client=%" G_GINT64_FORMAT
+		"&peer=", s->client_id);
+	g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, HOSTILE_USER, -1);
+	g_autofree gchar *form = g_strconcat(client, key, NULL);
+	static const gchar *const paths[] = { "", "/test", "/account", "/stop", "/allow" };
+	guint i;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	soulseek_lost(fx, s);
+	s->slskd->logged_in = TRUE;
+	for (i = 0; i < G_N_ELEMENTS(paths); i++) {
+		g_autofree gchar *path = g_strconcat(SOULSEEK_BASE, paths[i], NULL);
+		AxisTestReply reply = post_as(fx, fx->viewer, "/music", path, form);
+
+		if (reply.status != 403)
+			g_error("a viewer's post to %s: %u", path, reply.status);
+		axis_test_reply_clear(&reply);
+		/* (And an administrator's without the token.) */
+		reply = post_as(fx, fx->admin, NULL, path, form);
+		if (reply.status != 403)
+			g_error("a post without a token to %s: %u", path, reply.status);
+		axis_test_reply_clear(&reply);
+		if (i < 2)
+			continue;
+		reply = get_as(fx, fx->viewer, path);
+		if (reply.status != 403)
+			g_error("a viewer's look at %s: %u", path, reply.status);
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE stopped_at IS NOT NULL"), ==, 1);
 	soulseek_end(s);
 }
 
@@ -16303,6 +16361,15 @@ test_soulseek_hand_search(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Left out of its answer: 3 folders: 2 locked by the person who shares them; 1 whose songs fit no "
 		"release of the album.");
 	axis_test_reply_clear(&reply);
+	/* (What an address brings goes into the next one as a word of ours only.) */
+	{
+		g_autofree gchar *strange = g_strdup_printf("%s?seen=%%22zz%%26x", look);
+
+		reply = page_of(fx, strange, 200);
+		assert_contains(reply.body, "/soulseek?seen=none");
+		assert_lacks(reply.body, "zz");
+		axis_test_reply_clear(&reply);
+	}
 
 	/* The album's history, and Music's. */
 	reply = album_page(fx, fx->admin, album);
@@ -16545,6 +16612,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-stop-page", Fixture, NULL, test_soulseek_stop_page);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-one-notice", Fixture, NULL, test_soulseek_one_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-allow-again", Fixture, NULL, test_soulseek_allow_again);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-admins-only", Fixture, NULL, test_soulseek_admins_only);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-search-card", Fixture, NULL, test_soulseek_search_card);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-hand-search", Fixture, NULL, test_soulseek_hand_search);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-guide-words", Fixture, NULL, test_soulseek_guide_words);

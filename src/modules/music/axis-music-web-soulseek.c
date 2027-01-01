@@ -463,7 +463,7 @@ bans_table(
 		HtmxNode *name = HTMX_NODE(htmx_bdi_new());
 		HtmxNode *words = HTMX_NODE(htmx_bdi_new());
 
-		ADD(name, axis_web_breakable(ban->user));
+		ADD(name, axis_web_breakable(ban->shown));
 		ADD(cell, name);
 		ADD(row, cell);
 		cell = HTMX_NODE(htmx_td_new());
@@ -1165,8 +1165,8 @@ add_what_happened(
 		const AxisMusicSoulseekBan *ban = g_ptr_array_index(work->bans, i);
 		g_autofree gchar *when = axis_web_format_time(ban->banned_us, "");
 
-		g_ptr_array_add(items, ban->words != NULL ? g_strdup_printf("%s, on %s, in the words \"%s\"", ban->user, when,
-			ban->words) : g_strdup_printf("%s, on %s", ban->user, when));
+		g_ptr_array_add(items, ban->words != NULL ? g_strdup_printf("%s, on %s, in the words \"%s\"", ban->shown, when,
+			ban->words) : g_strdup_printf("%s, on %s", ban->shown, when));
 	}
 	if (items->len > 0)
 		ADD(card, list_of(FALSE, (const gchar *const *)items->pdata, items->len));
@@ -1400,12 +1400,12 @@ allow_done(
 			"none.");
 	ban = g_ptr_array_index(work->bans, 0);
 	when = axis_web_format_time(ban->banned_us, "");
-	title = g_strdup_printf("Allow %s again?", ban->user);
-	label = g_strdup_printf("Allow %s again", ban->user);
+	title = g_strdup_printf("Allow %s again?", ban->shown);
+	label = g_strdup_printf("Allow %s again", ban->shown);
 	text = ban->words != NULL ? g_strdup_printf("Axis may again use %s's folders and ask %s for files. %s banned your account on "
-		"%s, in the words '%s', and may ban it again.", ban->user, ban->user, ban->user, when, ban->words) :
+		"%s, in the words '%s', and may ban it again.", ban->shown, ban->shown, ban->shown, when, ban->words) :
 		g_strdup_printf("Axis may again use %s's folders and ask %s for files. %s banned your account on %s, and may ban it "
-		"again.", ban->user, ban->user, ban->user, when);
+		"again.", ban->shown, ban->shown, ban->shown, when);
 	card = axis_web_storage_card("What happens");
 	ADD(content, page_heading(title));
 	ADD(card, axis_web_storage_text(NULL, text));
