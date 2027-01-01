@@ -136,11 +136,11 @@ Review:
 Build:
 
 - [ ] 3.1 Check every history column the slice writes (`added_by`, `requested_by`, `grabbed_by` and the series' and searches' own) against the longest actor text (107 characters).
-- [ ] 3.2 `add_movie` and `add_series`, with the Add form's choices and the defaults of 2.3.
+- [ ] 3.2 `add_movie` and `add_series`, with the Add form's choices and the defaults of 2.3. (Built by add-title-api with the defaults for requested titles, in the scope `add`; the Add form's choices are not.)
 - [ ] 3.3 `search_movie` and `search_series`, the job read back after the ask (`axis_movies_get_work()`, `axis_tv_get_work()`), a job that ended at once read as ended.
 - [ ] 3.4 `grab_movie_release` and `grab_series_release`: the profile's verdict first, then the engine's grab.
 - [ ] 3.5 The operations store: kept by natural key, an hour after the end, at most 256; the act pool (2 threads, 8 waiting); `Prefer: wait` and `Preference-Applied`; 202 with `Location` and `Retry-After`.
-- [ ] 3.6 The ceilings from `api_token_use` rows (`api.adds_a_day`, `api.searches_a_day`, `api.grabs_a_day`), a rolling 24 hours, and their place in `get_token`.
+- [ ] 3.6 The ceilings from `api_token_use` rows (`api.adds_a_day`, `api.searches_a_day`, `api.grabs_a_day`), a rolling 24 hours, and their place in `get_token`. (add-title-api built the first two; the one for grabs and the place in `get_token` are not.)
 - [ ] 3.7 The audit: the row before the engine is called and its outcome after; the audit line; the token's page lists the last 50 acting calls; the rows pruned after 90 days by the existing cleanup.
 - [ ] 3.8 The notice for a ceiling reached.
 

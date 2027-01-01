@@ -320,6 +320,18 @@ static const gchar book_sends_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* The calls that API tokens made, by when they began: a call that the daemon
+ * did not outlive has no end.  A token's next call deletes its own old ones
+ * (api/axis-api.c); these are those of a token that calls no more.  Nothing
+ * names one, and the ceilings count the last 24 hours only. */
+static const gchar api_uses_sql[] =
+	"WITH c AS MATERIALIZED (SELECT u.id, u.started_at AS at FROM api_token_use u"
+	" WHERE true"
+	OLD_AND_AFTER("u.started_at", "u.id")
+	" ORDER BY u.started_at, u.id LIMIT $4::integer),"
+	" d AS (DELETE FROM api_token_use u WHERE u.id = ANY (ARRAY(SELECT c.id FROM c)) RETURNING 1)"
+	RESULT;
+
 typedef struct
 {
 	const gchar *table;
@@ -340,7 +352,8 @@ static const Part parts[AXIS_HISTORY_N_PARTS] = {
 	{ "music_blocklist", music_blocks_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
 	{ "music_grab", music_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
-	{ "book_send", book_sends_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
+	{ "book_send", book_sends_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
+	{ "api_token_use", api_uses_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
 };
 
 /* Where a table's sweep goes on: after the row (at_us, id); id 0: from the
@@ -402,6 +415,7 @@ axis_history_read_keep(
 ){
 	g_return_if_fail(self != NULL && keep != NULL);
 
+	keep->api_uses_s = (gint64)AXIS_HISTORY_API_USES_DAYS * DAY_S;
 	if (self->settings == NULL) {
 		keep->events_s = keep->grabs_s = keep->downloads_s = keep->imports_s =
 			(gint64)AXIS_HISTORY_DEFAULT_DAYS * DAY_S;	/* a year */
@@ -442,6 +456,8 @@ keep_of(
 		return keep->downloads_s;
 	case AXIS_HISTORY_BOOK_SENDS:
 		return keep->events_s;
+	case AXIS_HISTORY_API_USES:
+		return keep->api_uses_s;
 	}
 	return 0;
 }

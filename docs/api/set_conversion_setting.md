@@ -81,7 +81,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 403 | `browser` | The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). |
 | 403 | `page-only` | The setting guards originals, holds work for a person or names a program: the Settings page only. |
 | 403 | `portal-address` | The request comes from, or for, one of the request portal's addresses. |
-| 403 | `scope` | The token may read only, or this operation replaces originals and the token may not. |
+| 403 | `scope` | The token's scope is not the one this operation needs. |
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No conversion setting of that key. |
 | 405 | `method` | A method the path does not take. |

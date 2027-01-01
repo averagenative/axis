@@ -90,6 +90,10 @@ G_BEGIN_DECLS
 #define AXIS_HISTORY_EVENTS_KEPT 30
 #define AXIS_HISTORY_GRABS_KEPT  5
 
+/* How long the record of a call that an API token made is kept: no setting
+ * (AXIS_API_USE_KEPT_DAYS of api/axis-api.h, checked to be the same). */
+#define AXIS_HISTORY_API_USES_DAYS 90
+
 /* How the record of a series' grab begins when its import left episodes it
  * was grabbed for without a file (AXIS_TV_GRAB_LEFT_HOLES): a search reads
  * those grabs so as not to grab the release again. */
@@ -115,10 +119,11 @@ typedef enum
 	AXIS_HISTORY_MUSIC_BLOCKS,
 	AXIS_HISTORY_MUSIC_GRABS,
 	AXIS_HISTORY_DOWNLOADS,
-	AXIS_HISTORY_BOOK_SENDS
+	AXIS_HISTORY_BOOK_SENDS,
+	AXIS_HISTORY_API_USES
 } AxisHistoryPart;
 
-#define AXIS_HISTORY_N_PARTS 12
+#define AXIS_HISTORY_N_PARTS 13
 
 /**
  * AxisHistoryKeep:
@@ -131,6 +136,7 @@ typedef struct
 	gint64 grabs_s;
 	gint64 downloads_s;
 	gint64 imports_s;
+	gint64 api_uses_s;	/* no setting: AXIS_HISTORY_API_USES_DAYS */
 } AxisHistoryKeep;
 
 /**

@@ -9,10 +9,12 @@
 
 #include <string.h>
 
+#include "api/axis-api-limits.h"
 #include "api/axis-api-private.h"
 #include "api/axis-api-read.h"
 #include "api/axis-api-write.h"
 #include "core/axis-proxy.h"
+#include "jobs/axis-history.h"
 #include "web/axis-login-throttle.h"
 #include "web/axis-web-auth-portal.h"
 #include "web/axis-web-limits.h"
@@ -51,6 +53,10 @@ struct _AxisApiCall
 	gchar                  *address;
 	gchar                  *target;
 	gboolean                note_token;
+	gint64                  use;	/* its row of api_token_use; 0: a call that reads */
+	guint                   titles_added;	/* what the row says when the call ends */
+	guint                   searches;
+	gboolean                counts_open;	/* what was added is not known: the row keeps what was taken */
 	/* The answer. */
 	guint                   status;
 	JsonNode               *answer;
@@ -162,6 +168,22 @@ refusal(
 	const gchar *message
 ){
 	return refusal_full(status, word, message, NULL, 0);
+}
+
+/* Why a token of the scope @token may not call an operation of @needed. */
+static const gchar *
+scope_message(
+	AxisApiScope token,
+	AxisApiScope needed
+){
+	if (needed == AXIS_API_SCOPE_ADD)
+		return "This token may not add titles; this operation needs a token with the scope \"Read and add titles\".";
+	if (needed == AXIS_API_SCOPE_REPLACE)
+		return "This token may not replace originals; this operation needs the scope \"Read, act and replace "
+			"originals\".";
+	if (token == AXIS_API_SCOPE_ADD)
+		return "This token may read and add titles only; this operation needs the scope \"Read and act\".";
+	return "This token may read only; this operation acts.";
 }
 
 static HtmxResponse *
@@ -446,15 +468,15 @@ api_gate(
 			}
 			return;
 		}
-		if (op->scope > info.scope) {
+		if (!axis_api_scope_allows(info.scope, op->scope)) {
+			const gchar *why = scope_message(info.scope, op->scope);
+
 			axis_api_token_info_clear(&info);
-			htmx_context_set_response(context, refusal(403, "scope", op->scope == AXIS_API_SCOPE_REPLACE ?
-				"This token may not replace originals; this operation needs the scope \"Read, act and replace "
-				"originals\"." : "This token may read only; this operation acts."));
+			htmx_context_set_response(context, refusal(403, "scope", why));
 			return;
 		}
 		/* An acting call takes from a budget of its own as well. */
-		if (op->scope >= AXIS_API_SCOPE_ACT) {
+		if (op->scope != AXIS_API_SCOPE_READ) {
 			wait = budget_take(self->acts, AXIS_API_TOKEN_ACTS_A_MINUTE, info.id, now);
 			if (wait > 0) {
 				axis_api_token_info_clear(&info);
@@ -592,6 +614,8 @@ default_target(AxisApiCall *call)
 	return out->len > 0 ? g_string_free(out, FALSE) : (g_string_free(out, TRUE), NULL);
 }
 
+G_STATIC_ASSERT(AXIS_API_USE_KEPT_DAYS == AXIS_HISTORY_API_USES_DAYS);
+
 static gint64
 use_begin(
 	AxisApiCall *call,
@@ -608,7 +632,8 @@ use_begin(
 	params[2] = target;
 	params[3] = call->address != NULL && *call->address != '\0' && strlen(call->address) <= 64 ? call->address : NULL;
 	/* The token's rows older than AXIS_API_USE_KEPT_DAYS go with the new
-	 * one (by api_token_use_token_started_idx). */
+	 * one (by api_token_use_token_started_idx); those of a token that calls
+	 * no more, by the clean-up of history (jobs/axis-history.c). */
 	if (!axis_db_pool_exec(call->api->engine.pool, "WITH old AS (DELETE FROM api_token_use WHERE token_id = $1::bigint "
 	        "AND started_at < now() - interval '" G_STRINGIFY(AXIS_API_USE_KEPT_DAYS) " days') "
 	        "INSERT INTO api_token_use (token_id, operation, target, address) "
@@ -625,11 +650,15 @@ use_end(
 	const gchar *outcome
 ){
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, use);
+	g_autofree gchar *titles = g_strdup_printf("%u", call->titles_added);
+	g_autofree gchar *searches = g_strdup_printf("%u", call->searches);
 	g_autoptr(GError) error = NULL;
-	const gchar *params[3] = { id, outcome, call->target };
+	const gchar *params[] = { id, outcome, call->target, titles, searches, call->counts_open ? "true" : "false" };
 
 	if (!axis_db_pool_exec(call->api->engine.pool, "UPDATE api_token_use SET ended_at = now(), outcome = $2, "
-	        "target = coalesce($3, target) WHERE id = $1::bigint", 3, params, NULL, &error))
+	        "target = coalesce($3, target), titles_added = CASE WHEN $6::boolean THEN titles_added ELSE $4::integer END, "
+	        "searches = CASE WHEN $6::boolean THEN searches ELSE $5::integer END WHERE id = $1::bigint",
+	        G_N_ELEMENTS(params), params, NULL, &error))
 		g_warning("API: the outcome of %s was not written: %s", call->op->id, error->message);
 }
 
@@ -685,8 +714,9 @@ work_thread(
 		}
 		goto checked;
 	}
-	if (call->op->scope >= AXIS_API_SCOPE_ACT) {
+	if (call->op->scope != AXIS_API_SCOPE_READ) {
 		use = use_begin(call, &error);
+		call->use = use;
 		if (use == 0) {
 			axis_api_call_busy(call, error);
 			goto checked;
@@ -856,6 +886,64 @@ axis_api_call_error(
 }
 
 void
+axis_api_call_error_wait(
+	AxisApiCall *call,
+	guint        status,
+	const gchar *error,
+	const gchar *message,
+	gint64       wait_s
+){
+	g_clear_pointer(&call->answer, json_node_unref);
+	call->status = status;
+	call->wait_s = wait_s;
+	call->answer = error_node(error, message, NULL, wait_s, 0);
+}
+
+gboolean
+axis_api_call_room(
+	AxisApiCall *call,
+	guint        titles,
+	guint        searches,
+	gboolean     take
+){
+	const AxisApiEngine *engine = &call->api->engine;
+	g_autofree gchar *message = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisApiRoom room;
+
+	g_return_val_if_fail(call->use != 0, FALSE);
+
+	if (!axis_api_limits_take(engine->pool, engine->settings, call->token.id, call->use, titles, searches, take, &room,
+	        &error)) {
+		axis_api_call_busy(call, error);
+		return FALSE;
+	}
+	if (room.limit == AXIS_API_LIMIT_NONE)
+		return TRUE;
+	message = axis_api_room_message(&room);
+	g_message("API: token %s reached a ceiling for 24 hours (%s); the call is refused", call->token.name,
+		room.limit == AXIS_API_LIMIT_ADDS ? AXIS_API_SETTING_ADDS_A_DAY : AXIS_API_SETTING_SEARCHES_A_DAY);
+	axis_api_call_error_wait(call, 429, "daily-limit", message, room.wait_s);
+	return FALSE;
+}
+
+void
+axis_api_call_did(
+	AxisApiCall *call,
+	guint        titles,
+	guint        searches
+){
+	call->titles_added = titles;
+	call->searches = searches;
+}
+
+void
+axis_api_call_did_not_say(AxisApiCall *call)
+{
+	call->counts_open = TRUE;
+}
+
+void
 axis_api_call_error_id(
 	AxisApiCall *call,
 	guint        status,
@@ -875,10 +963,7 @@ axis_api_call_busy(
 ){
 	g_warning("API: %s could not be answered: %s", call->op != NULL ? call->op->id : "?",
 		error != NULL ? error->message : "?");
-	g_clear_pointer(&call->answer, json_node_unref);
-	call->status = 503;
-	call->wait_s = 5;
-	call->answer = error_node("busy", "Axis cannot do this now; try again.", NULL, 5, 0);
+	axis_api_call_error_wait(call, 503, "busy", "Axis cannot do this now; try again.", 5);
 }
 
 JsonNode *

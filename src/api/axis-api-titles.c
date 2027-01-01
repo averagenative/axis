@@ -1,0 +1,345 @@
+/*
+ * axis-api-titles.c - the API's operations that add a movie or a series:
+ * add_movie and add_series
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-title-api.)  For a service that takes and decides requests of its
+ * own, such as Jellyseerr, and hands Axis what it approved.  The title is
+ * named by its TMDb number and looked up with the details provider, as the
+ * Radarr and Sonarr reading does; it is then placed by
+ * axis_requests_add_decided(), the path an approval of one of Axis's own
+ * requests takes, with the actor "<maker> via API (<token>)".  Neither
+ * operation removes, narrows or replaces anything: a title Axis has keeps
+ * its folder, profile and monitoring, seasons are only switched on, and the
+ * same call again changes nothing.
+ *
+ * What a token may add and search for in 24 hours has two ceilings
+ * (api/axis-api-limits.h).  They are asked twice: before the details
+ * provider is, so that a token with no room left costs it nothing, and under
+ * the title's lock, where what will be added is counted before it is.
+ */
+
+#include "api/axis-api-private.h"
+
+#include <string.h>
+
+#include "meta/axis-meta.h"
+#include "requests/axis-requests.h"
+
+/* How long a call waits for the details provider (as the Radarr reading). */
+#define LOOKUP_WAIT_MS 10000
+
+/* What a caller is told to wait when the provider did not answer. */
+#define PROVIDER_WAIT_S 60
+
+/* The highest season number taken. */
+#define SEASON_MAX 10000
+
+static const gchar *
+provider_of(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+
+	return engine->title_provider != NULL ? engine->title_provider : "tmdb";
+}
+
+/* Whether the details provider takes a key and none is set: a state that
+ * asking again does not change. */
+static gboolean
+lacks_key(AxisApiCall *call)
+{
+	AxisMeta *meta = axis_api_call_engine(call)->meta;
+	guint i;
+
+	for (i = 0; i < axis_meta_n_providers(meta); i++) {
+		AxisMetaProviderStatus status;
+		gboolean lacks;
+
+		if (g_strcmp0(axis_meta_provider_at(meta, i)->name, provider_of(call)) != 0)
+			continue;
+		memset(&status, 0, sizeof(status));
+		axis_meta_provider_status(meta, i, &status);
+		lacks = status.needs_key && !status.key_set;
+		axis_meta_provider_status_clear(&status);
+		return lacks;
+	}
+	return FALSE;
+}
+
+static void
+provider_silent(AxisApiCall *call)
+{
+	axis_api_call_error_wait(call, 503, "busy", "The details provider did not answer: call again later.",
+		PROVIDER_WAIT_S);
+}
+
+/* Looks the title up; answers the call and returns %NULL when it cannot. */
+static AxisMetaTitle *
+title_of(
+	AxisApiCall          *call,
+	AxisMetaKind          kind,
+	const gchar          *id,
+	AxisMetaTitleAnswer  *answer
+){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	g_autoptr(GError) error = NULL;
+	gboolean found;
+
+	found = axis_meta_lookup(engine->meta, provider_of(call), kind, id, LOOKUP_WAIT_MS, answer, &error);
+	if (g_error_matches(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND) || (found && (answer->not_found ||
+	    (answer->title != NULL && answer->title->kind != kind)))) {
+		axis_api_call_error(call, 404, "not-found", kind == AXIS_META_KIND_FILM ? "TMDb has no film with that "
+			"number." : "TMDb has no series with that number.", "tmdb_id");
+		return NULL;
+	}
+	if (found && answer->title != NULL && answer->title->id > 0)
+		return answer->title;
+	if (lacks_key(call))
+		axis_api_call_error(call, 409, "needs-provider-key", "No key is set for the details provider, so Axis cannot "
+			"look the title up. Set it first (Settings, Metadata).", NULL);
+	else if (!found)
+		axis_api_call_busy(call, error);
+	else
+		provider_silent(call);
+	return NULL;
+}
+
+static gint
+compare_ints(
+	gconstpointer a,
+	gconstpointer b
+){
+	gint x = *(const gint *)a;
+	gint y = *(const gint *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+static void
+no_such_season(AxisApiCall *call)
+{
+	axis_api_call_error(call, 400, "invalid", "A season number given is not one that the series has in Axis. Nothing "
+		"was added.", "seasons");
+}
+
+/* The seasons asked for, sorted and without a number twice, into @seasons
+ * (%NULL: none were given).  Whether the series has them is the TV module's
+ * to say: it follows a numbering of its own.  Answers the call and returns
+ * %FALSE when one cannot be a season. */
+static gboolean
+seasons_of(
+	AxisApiCall  *call,
+	GArray      **seasons
+){
+	GArray *given = axis_api_call_ids(call, "seasons");
+	g_autoptr(GArray) read = NULL;
+	guint i;
+
+	if (given == NULL)
+		return TRUE;
+	read = g_array_new(FALSE, FALSE, sizeof(gint));
+	for (i = 0; i < given->len; i++) {
+		gint64 number = g_array_index(given, gint64, i);
+		gint n = (gint)number;
+
+		if (number < 0 || number > SEASON_MAX) {
+			no_such_season(call);
+			return FALSE;
+		}
+		g_array_append_val(read, n);
+	}
+	g_array_sort(read, compare_ints);
+	for (i = 1; i < read->len; ) {
+		if (g_array_index(read, gint, i) == g_array_index(read, gint, i - 1))
+			g_array_remove_index(read, i);
+		else
+			i++;
+	}
+	*seasons = g_steal_pointer(&read);
+	return TRUE;
+}
+
+static void
+answer_title(
+	AxisApiCall         *call,
+	AxisRequestKind      kind,
+	gint64               managed_id,
+	const AxisMetaTitle *title,
+	gint64               tmdb_id,
+	gboolean             added,
+	const GArray        *seasons
+){
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	g_autofree gchar *page = g_strdup_printf(kind == AXIS_REQUEST_SERIES ? "/series/%" G_GINT64_FORMAT :
+		"/films/%" G_GINT64_FORMAT, managed_id);
+	guint i;
+
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "title");
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "kind");
+	json_builder_add_string_value(b, kind == AXIS_REQUEST_SERIES ? "series" : "movie");
+	json_builder_set_member_name(b, "id");
+	json_builder_add_int_value(b, managed_id);
+	json_builder_set_member_name(b, "title_id");
+	json_builder_add_int_value(b, title->id);
+	json_builder_set_member_name(b, "tmdb_id");
+	json_builder_add_int_value(b, tmdb_id);
+	json_builder_set_member_name(b, "name");
+	json_builder_add_string_value(b, title->title != NULL ? title->title : "");
+	json_builder_set_member_name(b, "year");
+	if (title->year > 0)
+		json_builder_add_int_value(b, title->year);
+	else
+		json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "added");
+	json_builder_add_boolean_value(b, added);
+	json_builder_set_member_name(b, "seasons");
+	json_builder_begin_array(b);
+	for (i = 0; seasons != NULL && i < seasons->len; i++)
+		json_builder_add_int_value(b, g_array_index(seasons, gint, i));
+	json_builder_end_array(b);
+	json_builder_set_member_name(b, "page");
+	json_builder_add_string_value(b, page);
+	json_builder_end_object(b);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
+}
+
+/* #AxisRequestsAdmitFunc: counted now, or the call is answered. */
+static gboolean
+admit(
+	guint    titles,
+	guint    searches,
+	gpointer user_data
+){
+	return axis_api_call_room(user_data, titles, searches, TRUE);
+}
+
+/* The answer to what axis_requests_add_decided() failed with; @old_record: the
+ * details provider did not answer, and the title's record is one kept from
+ * before. */
+static void
+answer_failure(
+	AxisApiCall      *call,
+	AxisRequestKind   kind,
+	gboolean          old_record,
+	const GError     *error
+){
+	gboolean series = kind == AXIS_REQUEST_SERIES;
+
+	switch (error->domain == AXIS_REQUESTS_ERROR ? error->code : -1) {
+	case AXIS_REQUESTS_ERROR_OFF:
+		axis_api_call_error(call, 409, "module-off", "The Requests module is switched off. It holds the library "
+			"folders and quality profiles that titles are added with.", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_KIND_OFF:
+		axis_api_call_error(call, 409, "module-off", series ? "The TV module is switched off." :
+			"The Movies module is switched off.", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_CLOSED:
+		axis_api_call_error(call, 409, "closed", "An administrator closed this title to requests. Nothing was added.",
+			NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_PLACEMENT:
+		axis_api_call_error(call, 409, "needs-placement", series ? "Set a library folder and a quality profile for "
+			"requested series first (Media, Requests, Defaults)." : "Set a library folder and a quality profile for "
+			"requested movies first (Media, Requests, Defaults).", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_NO_SEASON:
+		/* (A season that the record kept lacks may be a new one.) */
+		if (old_record)
+			provider_silent(call);
+		else
+			no_such_season(call);
+		return;
+	case AXIS_REQUESTS_ERROR_LATER:
+		axis_api_call_error_wait(call, 503, "busy", "TheTVDB, whose numbering the series follows, did not answer. "
+			"Nothing was added: call again later.", PROVIDER_WAIT_S);
+		return;
+	case AXIS_REQUESTS_ERROR_NOT_ADMITTED:
+		/* Answered by admit(). */
+		return;
+	default:
+		axis_api_call_did_not_say(call);
+		axis_api_call_busy(call, error);
+		return;
+	}
+}
+
+static void
+add_title(
+	AxisApiCall      *call,
+	AxisRequestKind   kind
+){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gboolean series = kind == AXIS_REQUEST_SERIES;
+	gint64 tmdb_id = axis_api_call_integer(call, "tmdb_id", 0);
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, tmdb_id);
+	g_autofree gchar *target = g_strdup_printf("%s tmdb:%s", series ? "series" : "movie", id);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) seasons = NULL;
+	g_auto(AxisRequestPlaced) placed = { 0 };
+	AxisRequestDecided decided;
+	AxisMetaTitleAnswer answer;
+	AxisMetaTitle *title;
+	gboolean managed = FALSE;
+
+	/* First, so that the record of a refused call names the title too. */
+	axis_api_call_set_target(call, target);
+	if (engine->requests == NULL || engine->meta == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	if (series && !seasons_of(call, &seasons))
+		return;
+	if (!axis_requests_may_add_decided(engine->requests, kind, &error) ||
+	    !axis_requests_manages(engine->requests, kind, provider_of(call), id, &managed, &error)) {
+		answer_failure(call, kind, FALSE, error);
+		return;
+	}
+	if (!managed && !axis_api_call_room(call, 1, seasons != NULL ? seasons->len : 1, FALSE))
+		return;
+	memset(&answer, 0, sizeof(answer));
+	title = title_of(call, series ? AXIS_META_KIND_SERIES : AXIS_META_KIND_FILM, id, &answer);
+	if (title == NULL) {
+		axis_meta_title_answer_clear(&answer);
+		return;
+	}
+	memset(&decided, 0, sizeof(decided));
+	decided.kind = kind;
+	decided.title_id = title->id;
+	decided.seasons = seasons;
+	decided.user = axis_api_call_actor(call);
+	decided.admit = admit;
+	decided.admit_data = call;
+	if (!axis_requests_add_decided(engine->requests, &decided, &placed, &error)) {
+		/* (Whose words may hold text from outside Axis, as below.) */
+		if (g_error_matches(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_LATER))
+			g_message("API: %s could not be added: %s", target, error->message);
+		answer_failure(call, kind, answer.problem != NULL, error);
+	} else if (placed.problem != NULL) {
+		/* A module's sentence may name the title, which is text from
+		 * outside Axis: it goes to the log, and the answer is Axis's own. */
+		g_message("API: %s could not be added: %s", target, placed.problem);
+		axis_api_call_error(call, 409, "refused", series ? "The TV module refused to add the series or its seasons, "
+			"and nothing was added. Axis's log says why." : "The Movies module refused to add the film. Axis's log "
+			"says why.", NULL);
+	} else {
+		axis_api_call_did(call, placed.added ? 1 : 0, placed.searches);
+		answer_title(call, kind, placed.managed_id, title, tmdb_id, placed.added, placed.seasons);
+	}
+	axis_meta_title_answer_clear(&answer);
+}
+
+void
+axis_api_op_add_movie(AxisApiCall *call)
+{
+	add_title(call, AXIS_REQUEST_MOVIE);
+}
+
+void
+axis_api_op_add_series(AxisApiCall *call)
+{
+	add_title(call, AXIS_REQUEST_SERIES);
+}

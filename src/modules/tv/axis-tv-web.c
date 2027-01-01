@@ -2143,7 +2143,8 @@ act_done(
 
 		if (work->error->domain != AXIS_TV_ERROR)
 			return axis_web_internal_error(request, work->error);
-		if (work->act == ACT_ADD && work->error->code == AXIS_TV_ERROR_NO_ORDER)
+		if (work->act == ACT_ADD && (work->error->code == AXIS_TV_ERROR_NO_ORDER ||
+		    work->error->code == AXIS_TV_ERROR_NO_ORDER_NOW))
 			return not_added_offer_tmdb(request, work);
 		/* A grab from a list of releases whose search expired while it was
 		 * open: back on that list, which says so and offers a search.  (When

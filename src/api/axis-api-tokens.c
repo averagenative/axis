@@ -33,8 +33,10 @@ typedef struct
  * unique index api_token_active_name_idx holds names of unrevoked tokens. */
 #define ACTIVE "(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))"
 
-G_STATIC_ASSERT(AXIS_API_SCOPE_READ == 0 && AXIS_API_SCOPE_ACT == 1 && AXIS_API_SCOPE_REPLACE == 2);
-#define SCOPE_OF(column) "(CASE WHEN 'replace' = ANY (" column ") THEN 2 WHEN 'act' = ANY (" column ") THEN 1 ELSE 0 END)"
+G_STATIC_ASSERT(AXIS_API_SCOPE_READ == 0 && AXIS_API_SCOPE_ACT == 1 && AXIS_API_SCOPE_REPLACE == 2 &&
+	AXIS_API_SCOPE_ADD == 3);
+#define SCOPE_OF(column) "(CASE WHEN 'add' = ANY (" column ") THEN 3 WHEN 'replace' = ANY (" column ") THEN 2 WHEN 'act' = " \
+	"ANY (" column ") THEN 1 ELSE 0 END)"
 
 struct _AxisApiTokens
 {
@@ -370,7 +372,8 @@ axis_api_tokens_create(
 	hash = axis_token_hash(made);
 	params[0] = hash;
 	params[1] = name;
-	params[2] = scope == AXIS_API_SCOPE_REPLACE ? "{read,act,replace}" : scope == AXIS_API_SCOPE_ACT ? "{read,act}" : "{read}";
+	params[2] = scope == AXIS_API_SCOPE_ADD ? "{read,add}" : scope == AXIS_API_SCOPE_REPLACE ? "{read,act,replace}" :
+		scope == AXIS_API_SCOPE_ACT ? "{read,act}" : "{read}";
 	params[3] = maker_id > 0 ? maker_text : NULL;
 	params[4] = maker_name;
 	params[5] = days_text;

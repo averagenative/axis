@@ -17,5 +17,11 @@ What a client of `/api/v1/` may rely on.
   know (400 `unknown-member`), so a client that uses something added later
   checks `info.version` first.
 - **Open lists grow.** A state or a reason may gain words: a client accepts
-  a word it does not know. Closed lists, such as a scope or an outcome, do
-  not grow in v1.
+  a word it does not know. Closed lists, such as an outcome, do not grow in
+  v1, with the one exception below.
+- **The list of scopes grew once.** This page said that it would not. Version
+  1.2 added the scope `add`, for `add_movie` and `add_series`, because a
+  token made to act on conversions must not gain the right to add titles. No
+  scope that existed changed its meaning. A client that reads `scope` in the
+  answer of `get_token` can meet the new word only when a person gives it a
+  token of that scope.

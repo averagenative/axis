@@ -151,6 +151,13 @@ G_BEGIN_DECLS
  * @AXIS_REQUESTS_ERROR_SAME_BOOK: an approval would add a book that looks like
  *   the same book as another which the administrator was not shown; the
  *   message names it
+ * @AXIS_REQUESTS_ERROR_OFF: the Requests module itself is switched off
+ * @AXIS_REQUESTS_ERROR_NO_SEASON: a season named is not one of the series, in
+ *   the numbering it follows in Axis
+ * @AXIS_REQUESTS_ERROR_NOT_ADMITTED: the caller's own #AxisRequestsAdmitFunc
+ *   said no
+ * @AXIS_REQUESTS_ERROR_LATER: the provider of the numbering that the series
+ *   follows did not answer; nothing was added, and a later call may work
  */
 typedef enum
 {
@@ -164,7 +171,11 @@ typedef enum
 	AXIS_REQUESTS_ERROR_TOO_MANY,
 	AXIS_REQUESTS_ERROR_PORTAL_FULL,
 	AXIS_REQUESTS_ERROR_PORTAL_SHARE,
-	AXIS_REQUESTS_ERROR_SAME_BOOK
+	AXIS_REQUESTS_ERROR_SAME_BOOK,
+	AXIS_REQUESTS_ERROR_OFF,
+	AXIS_REQUESTS_ERROR_NO_SEASON,
+	AXIS_REQUESTS_ERROR_NOT_ADMITTED,
+	AXIS_REQUESTS_ERROR_LATER
 } AxisRequestsError;
 
 /* One person's share of requests.portal_per_day (@ceiling): a third of it, at
@@ -544,6 +555,123 @@ gboolean
 axis_requests_kind_on(
 	AxisRequests    *self,
 	AxisRequestKind  kind
+);
+
+/**
+ * AxisRequestsAdmitFunc:
+ * @titles: how many titles would be added: 0 or 1
+ * @searches: how many searches would be started
+ *
+ * Asked by axis_requests_add_decided() under the title's lock, before
+ * anything is added, and only when something would be.  %FALSE: nothing is.
+ * It may ask the database.  Asked again, with the number that counts then,
+ * when more seasons turn out to be searched for than it was asked about: how
+ * many a new series has is known once its numbering was read.
+ */
+typedef gboolean (*AxisRequestsAdmitFunc)(
+	guint    titles,
+	guint    searches,
+	gpointer user_data
+);
+
+/**
+ * AxisRequestDecided:
+ * @kind: %AXIS_REQUEST_MOVIE or %AXIS_REQUEST_SERIES
+ * @title_id: the stored film or series
+ * @seasons: (nullable) (element-type gint): the seasons of a series to
+ *   monitor and search for, in the numbering it follows in Axis; %NULL:
+ *   every season but the specials when Axis does not have the series, and
+ *   none when it has
+ * @user: who added it, as the history says ("alice via API (seerr)")
+ * @admit: (nullable): whether that much may be added and searched for
+ */
+typedef struct
+{
+	AxisRequestKind        kind;
+	gint64                 title_id;
+	const GArray          *seasons;
+	const gchar           *user;
+	AxisRequestsAdmitFunc  admit;
+	gpointer               admit_data;
+} AxisRequestDecided;
+
+/**
+ * AxisRequestPlaced:
+ * @managed_id: the movie's or series' id, 0 when it was not added
+ * @added: it was added by this call (%FALSE: Axis had it)
+ * @seasons: (element-type gint): the seasons switched on by this call
+ * @searches: how many searches this call started
+ * @problem: (nullable): why it could not be added, %NULL when it was (one
+ *   sentence of the module's own)
+ */
+typedef struct
+{
+	gint64    managed_id;
+	gboolean  added;
+	GArray   *seasons;
+	guint     searches;
+	gchar    *problem;
+} AxisRequestPlaced;
+
+void
+axis_request_placed_clear(AxisRequestPlaced *placed);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisRequestPlaced, axis_request_placed_clear)
+
+/**
+ * axis_requests_add_decided:
+ * @decided: what was decided
+ * @placed: (out): what became of it; clear it with
+ *   axis_request_placed_clear(), also after a failure
+ *
+ * Adds a title that was decided elsewhere (a request another service took
+ * and approved, add-title-api), as an approval of a request places it, under
+ * the same lock of the title: the administrator's library folder and quality
+ * profile for approved titles, the film monitored and searched for, the
+ * series added with the seasons monitored and searched for, in one
+ * transaction.  A title Axis manages already keeps its own folder and
+ * profile, and only seasons named for the first time are switched on
+ * (#AxisTvTake): the same call again changes nothing.  No request row is
+ * made: nobody in Axis asked for it.
+ *
+ * Fails with %AXIS_REQUESTS_ERROR_OFF while the Requests module is off and
+ * %AXIS_REQUESTS_ERROR_KIND_OFF while the kind's is,
+ * %AXIS_REQUESTS_ERROR_CLOSED when the title is closed to requests,
+ * %AXIS_REQUESTS_ERROR_PLACEMENT when the title is not managed and the
+ * defaults for approved titles are not set (or no longer exist),
+ * %AXIS_REQUESTS_ERROR_NO_SEASON when a season is not one of the series,
+ * %AXIS_REQUESTS_ERROR_NOT_ADMITTED when @admit said no, each with nothing
+ * added and nothing switched on; and with the database's error.  What the
+ * modules refuse is @placed's problem.  Blocks.
+ */
+gboolean
+axis_requests_add_decided(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+);
+
+/* Whether a title decided elsewhere could be added at all: the Requests
+ * module and the kind's are on (the two errors of
+ * axis_requests_add_decided()). */
+gboolean
+axis_requests_may_add_decided(
+	AxisRequests     *self,
+	AxisRequestKind   kind,
+	GError          **error
+);
+
+/* Whether Axis manages the title of @kind that the provider @provider knows
+ * as @provider_id (@managed), by what is stored: no provider is asked. */
+gboolean
+axis_requests_manages(
+	AxisRequests     *self,
+	AxisRequestKind   kind,
+	const gchar      *provider,
+	const gchar      *provider_id,
+	gboolean         *managed,
+	GError          **error
 );
 
 /* The module's description (settings, navigation, pages), for
