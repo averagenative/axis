@@ -951,7 +951,7 @@ A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in
 - **THEN** the release is refused as before, with the rule named
 
 ### Requirement: A change of the profile during a conversion is honoured and said
-An import SHALL record the profile settings that decided a conversion (the album's profile, the format named, its Kept as, and "Convert M4A to MP3"), and SHALL compare them, read under a lock that a save of the profile waits for, in the transaction that marks the unit as placing; the settings as they stand then SHALL decide the album. When they differ, it SHALL remove the unit's outputs and decide the album again under the new settings, and the album's page SHALL say so. A change saved after that transaction, while the placing goes on or waits, SHALL NOT stop the placing, and the album's page SHALL state the settings it was converted under and the change. Nothing SHALL be filed under a rule that was switched off without the album's page saying so. The confirmation of a change of these settings SHALL say how many imports convert under the profile and have not begun placing.
+An import SHALL record the profile settings that decided a conversion (the album's profile, the format named, its Kept as, and "Convert M4A to MP3"), and SHALL compare them, read under a lock that a save of the profile waits for, in the transaction that marks the unit as placing; the settings as they stand then SHALL decide the album. When they differ, it SHALL remove the unit's outputs and decide the album again under the new settings, and the album's page SHALL say so. A change saved after that transaction, while the placing goes on or waits, SHALL NOT stop the placing. The confirmation of a change of these settings SHALL say how many imports convert under the profile and have not begun placing.
 
 #### Scenario: Kept as changed before placing
 - **WHEN** a FLAC album converts under a profile that keeps FLAC as MP3 V0, and an administrator sets it back to As fetched before its placing begins
@@ -963,11 +963,11 @@ An import SHALL record the profile settings that decided a conversion (the album
 
 #### Scenario: A change while the placing waits
 - **WHEN** an album's placing has begun and waits for room on the library's disk, and an administrator then sets FLAC back to As fetched
-- **THEN** the placing goes on when there is room, the 12 MP3 files are filed, and the album's page states the settings it was converted under and the time of the change
+- **THEN** the placing goes on when there is room, and the 12 MP3 files are filed
 
 #### Scenario: A change after the first song is published
 - **WHEN** an administrator changes the album's profile after 5 of its 12 MP3 files were published
-- **THEN** the other 7 are published, and the album's page states the settings it was converted under and the time of the change
+- **THEN** the other 7 are published as MP3 files
 
 #### Scenario: The confirmation's count
 - **WHEN** two imports convert under a profile and have not begun placing, a third is placing its songs, and an administrator changes the profile's Kept as for FLAC
@@ -991,6 +991,14 @@ An import that converts SHALL convert every song it files for one album as one u
 #### Scenario: Only the songs the album lacks
 - **WHEN** an album has 9 of its 12 songs and a FLAC download of the whole album fits
 - **THEN** only the 3 missing songs are converted and filed
+
+#### Scenario: The download of a converted album
+- **WHEN** a FLAC album from a Usenet client is converted and imported with the default settings
+- **THEN** its 12 MP3 files are in the library, and the download's folder with its FLAC files is removed
+
+#### Scenario: An album filed in part as it came
+- **WHEN** 11 of an album's 12 FLAC files were filed as they came, its profile is then changed to keep FLAC as MP3 V0, and a person retries the import
+- **THEN** the twelfth is filed as FLAC, and nothing is converted
 
 ### Requirement: Only downloads being imported are converted
 Converting at import SHALL apply only to the songs an import files from a grab's download. It SHALL NOT convert or change a file already in a library, a file of the import folder, an album that recognition added, or a person's replacing of an album's files, whatever its profile says.
