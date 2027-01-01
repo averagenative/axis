@@ -280,6 +280,7 @@ axis_test_requests_set_defaults(AxisTestRequests *r)
 	defaults.series_root = r->series_root;
 	defaults.series_profile = r->profile_id;
 	defaults.keep_books = TRUE;
+	defaults.keep_music = TRUE;
 	g_assert_true(axis_requests_set_defaults(r->requests, &defaults, &error));
 	g_assert_no_error(error);
 }

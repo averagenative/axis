@@ -9,7 +9,7 @@ Add a movie by its TMDb number, and search for it.
 | | |
 |---|---|
 | Scope | `add` |
-| Area | Movies and series |
+| Area | Titles |
 | Effects | adds a movie and searches for it |
 | Destructive | no |
 | Success | 200 |
@@ -21,6 +21,7 @@ For a service that takes and approves requests of its own, such as Jellyseerr: A
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `tmdb_id` | body | integer (1 to 2147483647) | yes | The film's TMDb number, as themoviedb.org's address of it has it. |
+| `for` | body | text (1 to 100 characters) | no | (Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history ("alice via API (lattice) for @sam:matrix.example.com"), and written nowhere else. It is not an account of Axis's. |
 
 ## Example
 

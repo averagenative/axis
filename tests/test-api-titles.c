@@ -871,7 +871,8 @@ test_add_token(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(self.status, ==, 200);
 	g_assert_nonnull(strstr(self.body, "\"scope\":\"add\""));
 	for (i = 0; i < n; i++) {
-		gboolean adds = g_str_equal(ops[i].id, "add_movie") || g_str_equal(ops[i].id, "add_series");
+		gboolean adds = g_str_equal(ops[i].id, "add_movie") || g_str_equal(ops[i].id, "add_series") ||
+			g_str_equal(ops[i].id, "add_book") || g_str_equal(ops[i].id, "add_album");
 
 		g_assert_cmpint(axis_api_scope_allows(AXIS_API_SCOPE_ADD, ops[i].scope), ==,
 			ops[i].method == AXIS_API_GET || adds);

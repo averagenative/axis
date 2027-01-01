@@ -1854,6 +1854,8 @@ serve(
 	 * seasons of a series or for a book, and an administrator decides.  An
 	 * approval adds the title through the three modules above, unchanged. */
 	requests = axis_requests_new(pool, settings, meta, movies, tv, books, storage, quality);
+	/* Albums added through the API (add_album) go where its Defaults say. */
+	axis_requests_set_music(requests, music);
 	/* Its page "Request portal" makes and revokes the portal's tokens. */
 	axis_requests_set_portal(requests, portal_tokens, axis_config_get_portal_port(config));
 	if (!axis_module_registry_register(registry, axis_requests_get_module(), requests, error))
@@ -2118,6 +2120,7 @@ serve(
 		engine.settings = settings;
 		engine.requests = requests;
 		engine.meta = meta;
+		engine.music = music;
 		api = axis_api_new(&engine);
 		axis_api_set_serving(api, api_serving, gate);
 		api_server = htmx_server_new();

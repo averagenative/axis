@@ -9,7 +9,7 @@ Add a series, or seasons of one, by its TMDb number, and search for them.
 | | |
 |---|---|
 | Scope | `add` |
-| Area | Movies and series |
+| Area | Titles |
 | Effects | adds a series and searches for its seasons |
 | Destructive | no |
 | Success | 200 |
@@ -22,6 +22,7 @@ For a service that takes and approves requests of its own, such as Jellyseerr: A
 |---|---|---|---|---|
 | `tmdb_id` | body | integer (1 to 2147483647) | yes | The series' TMDb number, as themoviedb.org's address of it has it. |
 | `seasons` | body | list (1 to 100 items) | no | The season numbers to monitor and search for (0 is the specials), each one that the series has in the numbering it follows in Axis. Left out, for a series Axis does not have: every season but the specials. Left out, for a series Axis has: none, and nothing changes. |
+| `for` | body | text (1 to 100 characters) | no | (Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history ("alice via API (lattice) for @sam:matrix.example.com"), and written nowhere else. It is not an account of Axis's. |
 
 ## Example
 

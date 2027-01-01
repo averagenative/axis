@@ -40,9 +40,9 @@ You need:
    log show it.
 3. Choose a **Scope**:
    - **Read** lets the token only look.
-   - **Read and add titles** lets it also add movies and series, which Axis
-     then searches for and downloads, and change nothing else. Choose it for a
-     request service.
+   - **Read and add titles** lets it also add movies, series, books and
+     albums, which Axis then searches for and downloads, and change nothing
+     else. Choose it for a request service, or an app that asks for titles.
    - **Read and act** lets it also change what the operations change, but
      never add titles or replace originals.
    - **Read, act and replace originals** also lets it prove a conversion
@@ -259,6 +259,89 @@ The numbers are whole numbers in JSON: Jellyseerr's webhook writes every
 value as text, so the bridge turns `"6001"` into `6001` and its "Requested
 Seasons" (`"1, 2"`) into a list.
 
+## Offer a window to ask for titles
+
+An app of your own, such as a chat client's plugin, can be the window in which
+a person asks for a title: it searches by name, shows posters and where each
+title stands, and adds the one chosen. Four operations do that with one token
+of the scope **Read and add titles**:
+
+1. Ask which kinds can be searched for and added now:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" http://axis.example.com:7802/api/v1/titles/kinds
+   ```
+
+   Each of `movie`, `series`, `book` and `album` says whether it is
+   `searchable` and `ready`, and if it is not ready, why: `module-off`,
+   `requests-off`, `needs-placement` or `needs-provider-key`. Show a tab only
+   for a kind that is searchable.
+
+2. Search one kind by name:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
+     'http://axis.example.com:7802/api/v1/titles?kind=movie&query=quiet+orchard'
+   ```
+
+   Each title has its `title_id`, for a movie or a series its `tmdb_id`, its
+   name, year, a short overview, a `poster` address and its `state`: `absent`,
+   `wanted`, `downloading`, `partly_available`, `available`, or `closed`,
+   `requested` and `declined` for what people asked on the portal. A book has
+   its `authors` and an album its `artist`. At most 20 come a page; `more` says
+   there is a second page.
+
+3. For a series, read its seasons:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" http://axis.example.com:7802/api/v1/titles/9002
+   ```
+
+   The answer lists each season with its episodes and state, and
+   `latest_season`. To ask for the latest season alone, send that number to
+   `add_series`.
+
+4. Add the one chosen: `add_movie` and `add_series` with the `tmdb_id`, as in
+   [Hand Axis what a request service approved](#hand-axis-what-a-request-service-approved),
+   and `add_book` and `add_album` with the `title_id`:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"title_id": 9003, "for": "@sam:matrix.example.com"}' http://axis.example.com:7802/api/v1/books
+   ```
+
+   `for` is optional: who the app asks for. Axis writes it into the title's
+   history beside the token, as "alice via API (lattice) for
+   @sam:matrix.example.com", and nowhere else. It is at most 100 characters.
+
+Before a book or an album can be added, set where it goes. Open **Media**,
+then **Requests**, and in the **Defaults** card choose a library folder and a
+format profile for requested books, and a Music folder and a format profile
+for albums added through the API. Nobody can ask for an album on the request
+portal; these two are for the API alone.
+
+Things to know:
+
+- A book that looks like the same book as another that Axis has, or that
+  someone asked for, is refused with 409 `looks-alike`, and the answer's `id`
+  is the other one's `title_id`. Axis never decides that by itself: look at
+  the two on Axis's pages.
+- An album is searched for in what Axis has stored and on MusicBrainz, which
+  answers one request a second. When MusicBrainz has not answered yet, the
+  answer has `stale` true and what Axis has stored: call again a few seconds
+  later for the rest. Albums have one page.
+- A search of books counts against the share of book look-ups of the
+  administrator who made the token, as a person's search does. Beyond it, the
+  call is refused with 429 `books-limit` and a `wait`.
+- A poster is an address at the details provider's image host, such as
+  `image.tmdb.org`, fetched without the token. The hosts are in
+  [the conventions](api/conventions.md#posters). A book whose cover comes from
+  Hardcover has no poster in the answer: those are its users' uploads, which
+  Axis shows only on its own pages.
+- Titles marked as adult, or whose mark is not known, are never in an answer.
+- Each add counts against the token's limits for 24 hours, as in
+  [Limit what a token can add](#limit-what-a-token-can-add).
+
 ## Point an agent at the API
 
 Give the agent the token and `GET /api/v1/openapi.json`, the description of
@@ -311,6 +394,12 @@ password does not end a token.
 | 400 `invalid` from `add_series`, with `field` `seasons` | The series has no season with a number that you named, in the numbering it follows in Axis | Check the numbers against the series' page in Axis. If the season is new, call again the next day |
 | 429 `daily-limit` with a `wait` | The token reached a limit for 24 hours; the message names it | Wait `wait` seconds, or raise the limit |
 | 429 `daily-limit` with `wait` `null` | The limit is 0, or the call alone asks for more than it allows | Raise the limit, or name fewer seasons |
+| 409 `needs-placement` from `add_book` or `add_album` | No folder and format profile are set for requested books, or for albums added through the API | Set them in the **Defaults** card of **Media**, **Requests** |
+| 409 `looks-alike` from `add_book` | The book looks like the same book as another that Axis has or that someone asked for; `id` names it | Compare the two on Axis's pages, and add it there if it is another book |
+| 409 `not-a-book` or `not-an-album` | The `title_id` is of another kind | Use the `title_id` that `search_titles` gave for that kind |
+| 409 `module-off` from `search_titles`, `get_title`, `add_book` or `add_album` | The kind's module, or **Requests** for an add, is switched off | Switch it on under **System**, **Settings** |
+| 429 `books-limit` from `search_titles` | The share of book look-ups of the token's maker is used up | Wait `wait` seconds |
+| `stale` true and few albums from `search_titles` | MusicBrainz has not answered yet | Call again a few seconds later |
 | 503 `busy` from `add_movie` or `add_series` | The details provider didn't answer, or TheTVDB for a series that follows its numbering, or Axis is busy | Call again after `wait` seconds |
 
 ## Verified
@@ -337,6 +426,19 @@ password does not end a token.
   film added once and searched for once, seasons switched on once and never
   off, repeats and calls at once, both limits for 24 hours, a series that
   follows TheTVDB's numbering (with a stand-in for TheTVDB), a season that is
-  new at the provider, the scope, and each refusal in the table. No request
-  service has called them.
+  new at the provider, the scope, and each refusal in the table. On one home
+  server, since 31 December, a bridge for Seerr calls `add_movie` for what Seerr
+  approves; one film has been added that way.
+- `list_request_kinds`, `search_titles`, `get_title`, `add_book`, `add_album`
+  and `for` are covered by `tests/test-api-search.c` with a real database, real
+  requests, the tests' details provider and stand-ins for Open Library and
+  MusicBrainz: each kind searched for and added, a series' latest season added
+  alone, a book that looks like another refused, the album search that waits
+  for MusicBrainz, and the refusals of the table.
+- On one home server, on 1 January, a chat client's plugin (lattice) used them
+  over the tailnet, with a token of the scope **Read and add titles**: it read
+  the kinds, searched for a film, and added it with `add_movie` and `for`. The
+  film's history named the token and whom it was added for, and Axis searched
+  for it and grabbed a release at once. Books, albums and a series have not
+  been added through it there yet.
 - Not yet reviewed by a person.

@@ -33,7 +33,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   "openapi" : "3.1.0",
   "info" : {
     "title" : "Axis API",
-    "version" : "1.2"
+    "version" : "1.3"
   },
   "paths" : {  }
 }

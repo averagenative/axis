@@ -91,6 +91,11 @@ request from, or for, one of the request portal's addresses is answered 403
   download client, or a file name. `set_conversion_setting` changes only
   the settings listed `settable` (403 `page-only` for the others), so the
   programs' paths and the safeguards of originals are never the API's.
+- Free text is taken in two places only, each bounded and without control
+  characters: `query` of `search_titles` (at most 100 characters), which goes
+  to the details provider and nowhere else, and `for` of the four operations
+  that add a title (at most 100), which goes into the title's history with
+  the actor and nowhere else.
 - What a page asks a person to tick, a call must send as `true`:
   `played_them` to prove a profile, `accept_unknown` to accept an unknown
   playback verdict, `confirm_replace` to start replacing originals. An agent
@@ -117,6 +122,23 @@ it has no value.
 
 Every answer is checked against its schema before it is sent: an answer
 never differs from its description.
+
+## Posters
+
+`search_titles` and `get_title` give each title's `poster`: the address of a
+small poster or cover at the details provider's own image host, or `null`.
+Axis makes it from the reference in the title's stored record, by the
+provider's own rule, and fetches nothing for it. Load it without the token:
+no image host takes one. The hosts, for a client that must name the hosts it
+loads pictures from:
+
+| Provider | Host |
+| --- | --- |
+| TMDb (movies, series) | `image.tmdb.org` |
+| TheTVDB (series) | `artworks.thetvdb.com` |
+| Hardcover (books) | none: its covers are its users' uploads, which Axis shows only on its own pages, so `poster` is `null` |
+| Open Library (books) | `covers.openlibrary.org`, which redirects to `archive.org` |
+| MusicBrainz (albums) | `coverartarchive.org`, which redirects to `archive.org` |
 
 ## Errors
 
@@ -149,7 +171,7 @@ Each operation's page lists its errors. These can come from any operation:
 | 429 | `throttled` | Too many wrong tokens from this address |
 | 429 | `token-limit` | The token's budget for a minute is spent |
 | 429 | `act-limit` | The token's budget of acting calls for a minute is spent |
-| 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie` and `add_series`); `wait` is `null` when waiting doesn't help |
+| 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie`, `add_series`, `add_book`, `add_album`); `wait` is `null` when waiting doesn't help |
 | 503 | `busy` | Axis does not hold its database, or the API's queue is full; for `add_movie` and `add_series` also a provider that did not answer |
 | 500 | `internal` | A fault of Axis; its log has it |
 
@@ -163,7 +185,8 @@ Its outcome is written when it ends.
 ## Not built yet
 
 The first slice of the design (`openspec/changes/add-automation-api`) also
-plans reads and acts for titles, movies, series and downloads, long-running
+plans reads and acts for movies, series and downloads (of titles, only
+`search_titles` and `get_title` are built), long-running
 operations with `Prefer: wait`, cursors for paging, a daily ceiling for grabs, notices
 under **Needs attention** for tokens, and a **Try it** form. None of these is
 built yet. An ended token keeps its name until it is revoked, though it no

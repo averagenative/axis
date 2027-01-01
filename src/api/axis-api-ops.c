@@ -70,7 +70,8 @@ static const AxisApiMember token_members[] = {
 	{ "scope", AXIS_API_TYPE_WORD, 0, scope_words, FALSE, NULL, 0, "\"read\": GET operations only. \"act\": GET and "
 		"POST operations, except those that replace originals or add titles. \"replace\": what act may call, and "
 		"also proving a profile, accepting a folder's verdict and starting a run that replaces originals. \"add\" "
-		"(since 1.2): GET operations, add_movie and add_series, and nothing else." },
+		"(since 1.2): GET operations, add_movie and add_series, and since 1.3 add_book and add_album, and nothing "
+		"else." },
 	{ "maker", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The administrator the token acts as." },
 	{ "actor", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "What histories and the audit log say acted: "
 		"\"<maker> via API (<name>)\"." },
@@ -128,7 +129,7 @@ static const AxisApiOperation ops[] = {
 		"it. Text that comes from outside Axis is marked x-axis-untrusted.",
 		"reads", NULL, 200, &openapi_schema, NULL,
 		"", "/api/v1/openapi.json",
-		"{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Axis API\", \"version\": \"1.2\"}, \"paths\": {}}",
+		"{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Axis API\", \"version\": \"1.3\"}, \"paths\": {}}",
 		"Any operation it lists.",
 		axis_api_op_get_openapi
 	},

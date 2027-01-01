@@ -1033,6 +1033,9 @@ typedef struct _PageWork
 	gboolean             books;		/* the Books module is on */
 	GPtrArray           *book_roots;
 	GPtrArray           *book_profiles;	/* format profiles */
+	gboolean             music;		/* the Music module is on (add-title-search-api) */
+	GPtrArray           *music_roots;
+	GPtrArray           *music_profiles;	/* Music's format profiles */
 	GPtrArray           *closed;
 	GPtrArray           *people;
 	AxisRequestInfo     *one;
@@ -1059,6 +1062,8 @@ page_work_free(gpointer data)
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
 	g_clear_pointer(&work->book_roots, g_ptr_array_unref);
 	g_clear_pointer(&work->book_profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->music_roots, g_ptr_array_unref);
+	g_clear_pointer(&work->music_profiles, g_ptr_array_unref);
 	g_clear_pointer(&work->closed, g_ptr_array_unref);
 	g_clear_pointer(&work->people, g_ptr_array_unref);
 	axis_request_info_free(work->one);
@@ -1099,6 +1104,30 @@ read_book_choices(
 	return TRUE;
 }
 
+/* Music's format profiles, for where an album added through the API goes
+ * (add-title-search-api); its folders are read with the others. */
+static gboolean
+read_music_choices(
+	AxisRequests  *self,
+	PageWork      *work,
+	GError       **error
+){
+	g_autoptr(GPtrArray) profiles = NULL;
+	guint i;
+
+	if (!axis_music_profiles(self->music, &profiles, error))
+		return FALSE;
+	for (i = 0; i < profiles->len; i++) {
+		const AxisMusicProfile *profile = g_ptr_array_index(profiles, i);
+		Choice *choice = g_new0(Choice, 1);
+
+		choice->id = profile->id;
+		choice->label = g_strdup(profile->name);
+		g_ptr_array_add(work->music_profiles, choice);
+	}
+	return TRUE;
+}
+
 /* The folders of each kind and the profiles, for an administrator's forms. */
 static gboolean
 read_choices(
@@ -1115,6 +1144,8 @@ read_choices(
 	work->profiles = g_ptr_array_new_with_free_func(choice_free);
 	work->book_roots = g_ptr_array_new_with_free_func(choice_free);
 	work->book_profiles = g_ptr_array_new_with_free_func(choice_free);
+	work->music_roots = g_ptr_array_new_with_free_func(choice_free);
+	work->music_profiles = g_ptr_array_new_with_free_func(choice_free);
 	if (self->storage != NULL) {
 		if (!axis_storage_list_roots(self->storage, 0, &roots, error))
 			return FALSE;
@@ -1122,12 +1153,14 @@ read_choices(
 			const AxisRootInfo *root = g_ptr_array_index(roots, i);
 			Choice *choice;
 
-			if (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV)
+			if (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV &&
+			    root->media_type != AXIS_MEDIA_MUSIC)
 				continue;
 			choice = g_new0(Choice, 1);
 			choice->id = root->id;
 			choice->label = g_strdup(root->name);
-			g_ptr_array_add(root->media_type == AXIS_MEDIA_TV ? work->series_roots : work->movie_roots, choice);
+			g_ptr_array_add(root->media_type == AXIS_MEDIA_TV ? work->series_roots :
+				root->media_type == AXIS_MEDIA_MUSIC ? work->music_roots : work->movie_roots, choice);
 		}
 	}
 	if (self->quality != NULL) {
@@ -1145,7 +1178,8 @@ read_choices(
 			g_ptr_array_add(work->profiles, choice);
 		}
 	}
-	return !work->books || read_book_choices(self, work, error);
+	return (!work->books || read_book_choices(self, work, error)) &&
+		(!work->music || read_music_choices(self, work, error));
 }
 
 static void
@@ -1156,6 +1190,7 @@ page_run(
 	PageWork *work = data;
 
 	work->books = axis_requests_kind_on(self, AXIS_REQUEST_BOOK);
+	work->music = axis_requests_music_on(self);
 	if (work->public_id != NULL) {
 		if (!axis_requests_get(self, work->public_id, work->viewer, work->admin, &work->one, &work->error))
 			return;
@@ -1625,6 +1660,9 @@ defaults_card(
 	if (work->books && (work->defaults.books_root != 0 || work->defaults.books_profile != 0) && !work->defaults.books_ok)
 		ADD(card, axis_web_auth_notice(TRUE, "The default folder or profile for book requests is missing. Choose "
 			"them again."));
+	if (work->music && (work->defaults.music_root != 0 || work->defaults.music_profile != 0) && !work->defaults.music_ok)
+		ADD(card, axis_web_auth_notice(TRUE, "The default Music folder or format profile for albums added through the "
+			"API is missing. Choose them again."));
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	ADD(form, choice_select("default-movies-root", "movies_root", "Library folder for requested movies",
 		work->movie_roots, work->defaults.movies_root, "None"));
@@ -1639,6 +1677,14 @@ defaults_card(
 			work->book_roots, work->defaults.books_root, "None"));
 		ADD(form, choice_select("default-books-profile", "books_profile", "Format profile for requested books",
 			work->book_profiles, work->defaults.books_profile, "None"));
+	}
+	/* Music has no requests: these two are for an album that a client of the
+	 * API adds (add_album), and the portal never asks for one. */
+	if (work->music) {
+		ADD(form, choice_select("default-music-root", "music_root", "Music folder for albums added through the API",
+			work->music_roots, work->defaults.music_root, "None"));
+		ADD(form, choice_select("default-music-profile", "music_profile", "Format profile for albums added through "
+			"the API", work->music_profiles, work->defaults.music_profile, "None"));
 	}
 	ADD(form, axis_web_auth_button("Save the defaults", "button-primary"));
 	ADD(card, form);
@@ -2041,6 +2087,7 @@ typedef struct
 	gboolean             new_series;
 	gboolean             books;		/* the form had the books' fields */
 	gboolean             new_books;
+	gboolean             music;		/* the form had the albums' fields */
 	GError              *error;
 } SaveWork;
 
@@ -2064,6 +2111,8 @@ save_run(
 	 * nothing of them. */
 	work->person.keep_books = !work->books;
 	work->defaults.keep_books = !work->books;
+	/* And one drawn while Music was off, nothing of albums. */
+	work->defaults.keep_music = !work->music;
 	if (work->is_new_accounts)
 		(void)(axis_requests_set_new_account_switches(self, work->new_movies, work->new_series, &work->error) &&
 			(!work->books || axis_requests_set_new_account_books(self, work->new_books, &work->error)));
@@ -2134,6 +2183,10 @@ handle_defaults(
 		htmx_request_get_form_value(request, "books_profile") != NULL;
 	work->defaults.books_root = form_id(request, "books_root");
 	work->defaults.books_profile = form_id(request, "books_profile");
+	work->music = htmx_request_get_form_value(request, "music_root") != NULL &&
+		htmx_request_get_form_value(request, "music_profile") != NULL;
+	work->defaults.music_root = form_id(request, "music_root");
+	work->defaults.music_profile = form_id(request, "music_profile");
 	return dispatch(user_data, request, save_run, save_done, work, save_work_free);
 }
 

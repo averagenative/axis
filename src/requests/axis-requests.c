@@ -554,6 +554,13 @@ static const AxisSettingInfo settings_table[] = {
 	  "the approving administrator.", 0, "0", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_BOOKS_PROFILE, AXIS_SETTING_INTEGER, "Format profile for requested books (its number)",
 	  "Set on the Requests page, under Defaults, while the Books module is on. 0: none.", 0, "0", 0, 0, 0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_MUSIC_ROOT, AXIS_SETTING_INTEGER, "Music folder for albums added through the API (its number)",
+	  "Set on the Requests page, under Defaults, while the Music module is on. An album added through the API goes "
+	  "there; nobody can request an album on the request portal. 0: none, so the API adds no album.", 0, "0", 0, 0,
+	  0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_MUSIC_PROFILE, AXIS_SETTING_INTEGER, "Format profile for albums added through the API (its "
+	  "number)", "Set on the Requests page, under Defaults, while the Music module is on. 0: none.", 0, "0", 0, 0, 0,
+	  0, NULL },
 	{ AXIS_REQUESTS_SETTING_PORTAL_DAY, AXIS_SETTING_INTEGER, "Requests through the request portal in one day",
 	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie or a "
 	  "book counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
@@ -659,6 +666,7 @@ axis_requests_unref(AxisRequests *self)
 	g_clear_pointer(&self->movies, axis_movies_unref);
 	g_clear_pointer(&self->tv, axis_tv_unref);
 	g_clear_pointer(&self->books, axis_books_unref);
+	g_clear_pointer(&self->music, axis_music_unref);
 	g_clear_pointer(&self->storage, axis_storage_unref);
 	g_clear_pointer(&self->quality, axis_quality_store_unref);
 	g_clear_pointer(&self->zone, g_time_zone_unref);
@@ -807,6 +815,27 @@ axis_requests_kind_on(
 	if (info == NULL || module == NULL)
 		return FALSE;
 	return self->registry == NULL || axis_module_registry_is_enabled(self->registry, info->module_id);
+}
+
+void
+axis_requests_set_music(
+	AxisRequests *self,
+	AxisMusic    *music
+){
+	g_return_if_fail(self != NULL);
+
+	if (music != NULL)
+		axis_music_ref(music);
+	g_clear_pointer(&self->music, axis_music_unref);
+	self->music = music;
+}
+
+gboolean
+axis_requests_music_on(AxisRequests *self)
+{
+	if (self == NULL || self->music == NULL)
+		return FALSE;
+	return self->registry == NULL || axis_module_registry_is_enabled(self->registry, AXIS_MUSIC_MODULE_ID);
 }
 
 void

@@ -92,6 +92,9 @@ typedef struct
 	/* The details provider titles are looked up with by their TMDb number
 	 * (NULL: "tmdb"; the tests' own provider in the tests). */
 	const gchar    *title_provider;
+	/* For an album's place in the library (add-title-search-api); NULL:
+	 * every album reads as one Axis does not have. */
+	gpointer        music;		/* AxisMusic * */
 } AxisApiEngine;
 
 /**

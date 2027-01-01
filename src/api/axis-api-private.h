@@ -8,6 +8,7 @@
 #define AXIS_API_PRIVATE_H
 
 #include "api/axis-api.h"
+#include "meta/axis-meta.h"
 
 G_BEGIN_DECLS
 
@@ -37,9 +38,21 @@ void axis_api_op_take_out_of_conversion_run(AxisApiCall *call);
 void axis_api_op_list_conversion_settings(AxisApiCall *call);
 void axis_api_op_set_conversion_setting(AxisApiCall *call);
 
-/* Movies and series (api/axis-api-titles.c; add-title-api). */
+/* Titles (api/axis-api-titles.c; add-title-api, add-title-search-api). */
 void axis_api_op_add_movie(AxisApiCall *call);
 void axis_api_op_add_series(AxisApiCall *call);
+void axis_api_op_add_book(AxisApiCall *call);
+void axis_api_op_add_album(AxisApiCall *call);
+
+/* Reading titles (api/axis-api-search.c; add-title-search-api). */
+void axis_api_op_list_request_kinds(AxisApiCall *call);
+void axis_api_op_search_titles(AxisApiCall *call);
+void axis_api_op_get_title(AxisApiCall *call);
+
+/* The stored title @title_id (transfer full), or %NULL with the call answered:
+ * 404 for a number no title has, for one of a kind the API does not know, and
+ * for a film, a series or a book marked as adult or of an unknown mark. */
+AxisMetaTitle *axis_api_title_load(AxisApiCall *call, gint64 title_id);
 
 /* The conversion settings that set_conversion_setting may change: tuning
  * alone.  Every other conversion setting is on axis_api_conversion_page_only

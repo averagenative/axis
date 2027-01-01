@@ -77,6 +77,7 @@
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
+#include "modules/music/axis-music.h"
 #include "modules/tv/axis-tv.h"
 #include "quality/axis-quality-store.h"
 #include "storage/axis-storage.h"
@@ -101,6 +102,10 @@ G_BEGIN_DECLS
 #define AXIS_REQUESTS_SETTING_SERIES_PROFILE "requests.series_profile"
 #define AXIS_REQUESTS_SETTING_BOOKS_ROOT     "requests.books_root"
 #define AXIS_REQUESTS_SETTING_BOOKS_PROFILE  "requests.books_profile"
+/* (add-title-search-api.)  Where an album added through the API goes: Music has
+ * no requests of its own, and these two are read by add_album alone. */
+#define AXIS_REQUESTS_SETTING_MUSIC_ROOT     "requests.music_root"
+#define AXIS_REQUESTS_SETTING_MUSIC_PROFILE  "requests.music_profile"
 #define AXIS_REQUESTS_SETTING_PORTAL_DAY     "requests.portal_per_day"
 
 /* The default of requests.portal_per_day: what all requests made through the
@@ -576,8 +581,9 @@ typedef gboolean (*AxisRequestsAdmitFunc)(
 
 /**
  * AxisRequestDecided:
- * @kind: %AXIS_REQUEST_MOVIE or %AXIS_REQUEST_SERIES
- * @title_id: the stored film or series
+ * @kind: %AXIS_REQUEST_MOVIE, %AXIS_REQUEST_SERIES or %AXIS_REQUEST_BOOK
+ *   (add-title-search-api)
+ * @title_id: the stored film, series or book
  * @seasons: (nullable) (element-type gint): the seasons of a series to
  *   monitor and search for, in the numbering it follows in Axis; %NULL:
  *   every season but the specials when Axis does not have the series, and
@@ -603,6 +609,8 @@ typedef struct
  * @searches: how many searches this call started
  * @problem: (nullable): why it could not be added, %NULL when it was (one
  *   sentence of the module's own)
+ * @alike_title_id: with %AXIS_REQUESTS_ERROR_SAME_BOOK, the stored title of
+ *   the book it looks like (add-title-search-api)
  */
 typedef struct
 {
@@ -611,6 +619,7 @@ typedef struct
 	GArray   *seasons;
 	guint     searches;
 	gchar    *problem;
+	gint64    alike_title_id;
 } AxisRequestPlaced;
 
 void
@@ -643,6 +652,15 @@ G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisRequestPlaced, axis_request_placed_clear)
  * %AXIS_REQUESTS_ERROR_NOT_ADMITTED when @admit said no, each with nothing
  * added and nothing switched on; and with the database's error.  What the
  * modules refuse is @placed's problem.  Blocks.
+ *
+ * A book (add-title-search-api) is placed as an approval of a request for it
+ * places one, in one transaction under the title's lock: its whole record is
+ * read first, with no connection held, and it is added with the defaults for
+ * requested books, monitored.  A book that Books manages is left as it is,
+ * whether or not a person stopped it.  One that looks like the same book as
+ * another that Books has, or that is asked for or closed to requests, is
+ * refused with %AXIS_REQUESTS_ERROR_SAME_BOOK and @placed's alike_title_id:
+ * only a person decides that, on Axis's pages.
  */
 gboolean
 axis_requests_add_decided(
@@ -651,6 +669,48 @@ axis_requests_add_decided(
 	AxisRequestPlaced         *placed,
 	GError                   **error
 );
+
+/**
+ * axis_requests_add_album_decided:
+ * @title_id: the stored album (a title of the kind album)
+ * @user: who added it, as the album's history says
+ * @admit: (nullable): whether one title and one search may be added
+ * @placed: (out): what became of it, as axis_requests_add_decided() says;
+ *   its seasons stay empty
+ *
+ * (add-title-search-api.)  Adds an album decided elsewhere to Music, with
+ * the defaults for albums added through the API (requests.music_root and
+ * requests.music_profile) and Get this album on, under the placing lock of
+ * the title.  An album that Music manages is left as it is.  Fails with
+ * %AXIS_REQUESTS_ERROR_OFF while the Requests module is off and
+ * %AXIS_REQUESTS_ERROR_KIND_OFF while Music is,
+ * %AXIS_REQUESTS_ERROR_INVALID for a title that is not an album,
+ * %AXIS_REQUESTS_ERROR_PLACEMENT without the two defaults and
+ * %AXIS_REQUESTS_ERROR_NOT_ADMITTED when @admit said no, each with nothing
+ * added.  What Music refuses is @placed's problem.  Blocks.
+ */
+gboolean
+axis_requests_add_album_decided(
+	AxisRequests           *self,
+	gint64                  title_id,
+	const gchar            *user,
+	AxisRequestsAdmitFunc   admit,
+	gpointer                admit_data,
+	AxisRequestPlaced      *placed,
+	GError                **error
+);
+
+/* Gives the layer the Music module (borrowed, referenced), for
+ * axis_requests_add_album_decided() and the Defaults card; none by default. */
+void
+axis_requests_set_music(
+	AxisRequests *self,
+	AxisMusic    *music
+);
+
+/* Whether the layer has Music and it is switched on. */
+gboolean
+axis_requests_music_on(AxisRequests *self);
 
 /* Whether a title decided elsewhere could be added at all: the Requests
  * module and the kind's are on (the two errors of
@@ -1295,6 +1355,9 @@ axis_requests_title_states(
  * (a library folder of its kind; for books one that Axis keeps or hands over
  * from), so that what is missing can be named.  @keep_books: for
  * axis_requests_set_defaults(): the two of books stay as they are.
+ * @music_root and @music_profile (add-title-search-api): a Music folder and a
+ * format profile of Music for an album added through the API; @music_ok,
+ * @music_root_ok, @music_profile_ok and @keep_music as for books.
  */
 typedef struct
 {
@@ -1314,6 +1377,12 @@ typedef struct
 	gboolean books_root_ok;
 	gboolean books_profile_ok;
 	gboolean keep_books;
+	gint64   music_root;
+	gint64   music_profile;
+	gboolean music_ok;
+	gboolean music_root_ok;
+	gboolean music_profile_ok;
+	gboolean keep_music;
 } AxisRequestDefaults;
 
 gboolean
@@ -1323,7 +1392,8 @@ axis_requests_get_defaults(
 	GError              **error
 );
 
-/* Stores the six defaults (0: none), each checked to exist. */
+/* Stores the eight defaults (0: none), each checked to exist; those of books
+ * and of albums only without @keep_books and @keep_music. */
 gboolean
 axis_requests_set_defaults(
 	AxisRequests               *self,
