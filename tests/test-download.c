@@ -88,8 +88,11 @@ add_client(
 	spec.priority = AXIS_DOWNLOAD_PRIORITY_HIGH;
 	spec.enabled = TRUE;
 	spec.secret = secret;
-	g_assert_true(axis_downloads_save_client(fx->downloads, 0, &spec, &id, &error));
+	/* (A kind whose client deletes no files needs its folder.) */
+	spec.downloads_folder = g_strcmp0(kind, "testpeers") == 0 ? "/peers" : NULL;
+	(void)axis_downloads_save_client(fx->downloads, 0, &spec, &id, &error);
 	g_assert_no_error(error);
+	g_assert_cmpint(id, >, 0);
 	return id;
 }
 
@@ -1714,7 +1717,6 @@ peers_begin(
 	peers_layer(fx, ms);
 	p->client_id = add_client(fx, "Peers", "testpeers", base, PEERS_KEY);
 	p->plain_id = add_client(fx, "Plain", "testplain", base, PEERS_KEY);
-	axis_test_db_exec(fx->t->db, "UPDATE download_client SET downloads_folder = '/peers' WHERE kind = 'testpeers'");
 	seen_limit_ms = 1000;
 	g_clear_pointer(&seen_refs, g_free);
 	g_clear_pointer(&seen_words, g_free);
