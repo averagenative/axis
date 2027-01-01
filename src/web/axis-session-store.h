@@ -11,7 +11,8 @@
  * created and revoked a moment later is inserted and then deleted, never
  * the other way round.  The writer retries a write that failed because
  * the database was unreachable; one the database refused is dropped with
- * a warning.  last_seen_at is written in batches by
+ * a warning.  A session whose account was deleted before its turn came is
+ * not written, and that is no failure.  last_seen_at is written in batches by
  * axis_session_store_flush().
  *
  * A session is valid while it is less than %AXIS_SESSION_IDLE_US past its
