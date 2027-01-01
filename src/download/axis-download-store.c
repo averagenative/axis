@@ -16,6 +16,7 @@
 
 #include "db/axis-db-conn.h"
 #include "db/axis-db-error.h"
+#include "storage/axis-storage-path.h"
 
 #define US(column) "(extract(epoch FROM " column ") * 1000000)::bigint"
 
@@ -632,6 +633,16 @@ name_is_builtin(
 	return FALSE;
 }
 
+static gboolean
+no_control_character(const gchar *text)
+{
+	for (; *text != '\0'; text++) {
+		if (g_ascii_iscntrl(*text))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_downloads_save_client(
 	AxisDownloads                 *self,
@@ -652,7 +663,9 @@ axis_downloads_save_client(
 	GError *local = NULL;
 	const gchar *base_problem = NULL;
 	const gchar *secret = spec->secret != NULL && spec->secret[0] != '\0' ? spec->secret : NULL;
-	const gchar *params[9];
+	g_autofree gchar *downloads_folder = NULL;
+	const AxisDownloadKindInfo *kind = spec->kind != NULL ? axis_downloads_find_kind(self, spec->kind) : NULL;
+	const gchar *params[10];
 	AxisDbConn *conn;
 	gboolean ok;
 
@@ -688,7 +701,7 @@ axis_downloads_save_client(
 		return invalid(error, text);
 	}
 	category = g_strdup(spec->category != NULL && spec->category[0] != '\0' ? spec->category :
-		AXIS_DOWNLOAD_DEFAULT_CATEGORY);
+		kind != NULL && kind->default_category != NULL ? kind->default_category : AXIS_DOWNLOAD_DEFAULT_CATEGORY);
 	g_strstrip(category);
 	if (!axis_download_category_valid(category)) {
 		axis_http_origin_clear(&origin);
@@ -712,6 +725,23 @@ axis_downloads_save_client(
 		}
 	}
 
+	/* NULL keeps the stored folder; a kind that deletes no files needs one. */
+	if (spec->downloads_folder != NULL && kind != NULL && kind->folder_name == NULL) {
+		axis_http_origin_clear(&origin);
+		return invalid(error, "A client of that kind says itself where its downloads are.");
+	}
+	if (spec->downloads_folder != NULL || (id == 0 && kind != NULL && kind->folder_name != NULL)) {
+		g_autofree gchar *typed = g_strstrip(g_strdup(spec->downloads_folder != NULL ? spec->downloads_folder : ""));
+
+		if (!axis_storage_path_normalize_exact(typed, TRUE, &downloads_folder, NULL) || strlen(downloads_folder) < 2 ||
+		    strlen(downloads_folder) > 1024 || !g_utf8_validate(downloads_folder, -1, NULL) ||
+		    !no_control_character(downloads_folder)) {
+			axis_http_origin_clear(&origin);
+			return invalid(error, "The client's downloads folder is an absolute path as the client sees it, such as "
+				"/app/downloads, with no '.' or '..' in it.");
+		}
+	}
+
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL) {
 		axis_http_origin_clear(&origin);
@@ -726,6 +756,7 @@ axis_downloads_save_client(
 	params[6] = spec->enabled ? "true" : "false";
 	params[7] = base_path;
 	params[8] = username;
+	params[9] = downloads_folder;
 	ok = axis_db_conn_begin(conn, &local);
 	if (ok && id == 0) {
 		g_autoptr(AxisDbResult) counted = NULL;
@@ -739,10 +770,10 @@ axis_downloads_save_client(
 		}
 		ok = ok && axis_db_conn_exec(conn,
 			"INSERT INTO download_client (name, kind, address, accept_untrusted, category, priority, enabled,"
-			" base_path, username)"
+			" base_path, username, downloads_folder)"
 			" VALUES ($1::text, $2::text, $3::text, $4::boolean, $5::text, $6::text, $7::boolean, $8::text,"
-			" nullif($9::text, ''))"
-			" RETURNING id", 9, params, &result, &local);
+			" nullif($9::text, ''), $10::text)"
+			" RETURNING id", 10, params, &result, &local);
 		if (ok)
 			id = int_at(result, 0, 0, 0);
 	} else if (ok) {
@@ -759,9 +790,10 @@ axis_downloads_save_client(
 			"  WHEN $7::boolean AND NOT enabled AND not_working_since IS NOT NULL THEN now()"
 			"  ELSE not_working_since END,"
 			" base_path = $8::text,"
-			" username = CASE WHEN $9::text IS NULL THEN username ELSE nullif($9::text, '') END"
+			" username = CASE WHEN $9::text IS NULL THEN username ELSE nullif($9::text, '') END,"
+			" downloads_folder = coalesce($10::text, downloads_folder)"
 			/* Never a built-in kind's client (it has no address). */
-			" WHERE id = $2::bigint AND address <> ''", 9, params, &result, &local);
+			" WHERE id = $2::bigint AND address <> ''", 10, params, &result, &local);
 		if (ok && axis_db_result_get_affected_rows(result) == 0) {
 			ok = FALSE;
 			g_set_error_literal(&local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND,
@@ -909,6 +941,7 @@ axis_downloads_add_path_map(
 		}
 		return FALSE;
 	}
+	g_atomic_int_inc(&self->maps_changed);
 	return TRUE;
 }
 
@@ -926,7 +959,10 @@ axis_downloads_remove_path_map(
 	params[1] = client_prefix;
 	if (client_prefix == NULL)
 		return invalid(error, "There is no such mapping.");
-	return axis_db_pool_exec(self->pool,
+	if (!axis_db_pool_exec(self->pool,
 		"DELETE FROM download_path_map WHERE client_id = $1::bigint AND client_prefix = $2::text", 2, params, NULL,
-		error);
+		error))
+		return FALSE;
+	g_atomic_int_inc(&self->maps_changed);
+	return TRUE;
 }

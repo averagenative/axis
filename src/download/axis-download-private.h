@@ -39,6 +39,8 @@ typedef struct
 						 * 0 while it is */
 	gint64            silent_since_us;	/* (owner lock, monotonic) the first poll it has not answered since it last
 						 * answered one, for a kind with quick_polls; 0 when it answered */
+	gint64            folder_stamp;	/* (call) the configuration its folder for Axis was checked with; 0: none */
+	gint              folder_maps;	/* (call) @maps_changed then */
 } AxisDownloadSlot;
 
 struct _AxisDownloads
@@ -52,6 +54,7 @@ struct _AxisDownloads
 	gint64                 started_us;	/* when this layer was made: Axis's start */
 	GMutex                 folder_lock;	/* held while Axis removes the folder of a download and records it */
 	gint                   fault;	/* atomic AxisDownloadFault */
+	gint                   maps_changed;	/* atomic: how often a path mapping was added or removed */
 	GCancellable          *cancel;
 	gint                   stopped;	/* atomic */
 	GMutex                 lock;
@@ -255,6 +258,15 @@ axis_download_store_client_problem(
 	gint64        id,
 	const gchar  *problem,
 	GError      **error
+);
+
+/* When the client's list may say what became of a record of @kind made at
+ * @created_us and left 'sending' (real time, microseconds). */
+gint64
+axis_download_settled_at(
+	AxisDownloads              *self,
+	const AxisDownloadKindInfo *kind,
+	gint64                      created_us
 );
 
 /* The mappings of client @id, as AxisDownloadPathMap. */

@@ -24,6 +24,7 @@
 #include "download/axis-download-private.h"
 
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "db/axis-db-conn.h"
@@ -203,8 +204,15 @@ certainly_not_sent(
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
-	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND))
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND) ||
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_EXISTS) ||
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY) ||
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_PEER) ||
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE))
 		return TRUE;
+	/* (A kind's own word that it cannot tell, whatever was answered last.) */
+	if (g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNCERTAIN))
+		return FALSE;
 	if (!sent)
 		return TRUE;
 	/* A client error status: it read the request and said no. */
@@ -798,6 +806,138 @@ remove_its_folder(
 		break;
 	}
 	return TRUE;
+}
+
+void
+axis_download_conn_remove_folder(
+	AxisDownloadConn *conn,
+	const gchar      *client_ref
+){
+	AxisDownloads *self = conn->owner;
+	g_autofree gchar *folder = its_folder(conn->kind, conn->target->info, client_ref);
+	g_autofree gchar *why = NULL;
+	g_autoptr(GError) local = NULL;
+	gboolean absent = FALSE;
+
+	g_mutex_lock(&self->folder_lock);
+	(void)remove_its_folder(self, conn->target->info->id, folder, &why, &absent, &local);
+	g_mutex_unlock(&self->folder_lock);
+	if (local != NULL || why != NULL)
+		g_message("downloads: the folder of a download that its client made late stays: %s",
+			local != NULL ? local->message : why);
+}
+
+/* The folder @folder, as the client sees it, opened for writing on its volume
+ * (made there, like its parent, when @make and it is not there). */
+static gint
+open_for_marker(
+	AxisDownloads    *self,
+	gint64            client_id,
+	const gchar      *folder,
+	gboolean          make,
+	AxisVolumeGuard **guard,
+	gchar           **place,
+	GError          **error
+){
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *rel = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *parent = NULL;
+	const gchar *slash;
+	gint64 volume = 0;
+	gint above;
+	gint fd;
+
+	if (!axis_downloads_map_client_path(self, client_id, folder, &volume, &rel, NULL, &problem, &local)) {
+		if (local != NULL)
+			g_propagate_error(error, g_steal_pointer(&local));
+		else
+			g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP, "%s: %s", folder, problem);
+		return -1;
+	}
+	if (rel[0] == '\0') {
+		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP,
+			"its path mapping takes %s for the top of a disk, and that is no folder of Axis's alone", folder);
+		return -1;
+	}
+	*guard = axis_volume_guard_acquire(self->storage, volume, AXIS_VOLUME_INTENT_WRITE, &local);
+	fd = *guard != NULL ? axis_volume_guard_open_dir(*guard, rel, &local) : -1;
+	if (fd < 0 && *guard != NULL && make && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+		struct stat st;
+
+		g_clear_error(&local);
+		slash = strrchr(rel, '/');
+		parent = slash != NULL ? g_strndup(rel, (gsize)(slash - rel)) : g_strdup("");
+		above = axis_volume_guard_open_dir(*guard, parent, &local);
+		if (above >= 0) {
+			/* (As its parent's, so that who can write there can write here.) */
+			if (fstat(above, &st) == 0)
+				fd = axis_volume_write_mkdir(*guard, above, slash != NULL ? slash + 1 : rel, st.st_mode & 07777, NULL, NULL,
+					&local);
+			close(above);
+		}
+	}
+	if (fd < 0) {
+		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP,
+			"Axis cannot write in %s, at %s on its disk: %s", folder, rel, local != NULL ? local->message :
+			"it cannot be opened");
+		g_clear_pointer(guard, axis_volume_guard_release);
+		return -1;
+	}
+	if (place != NULL)
+		*place = g_steal_pointer(&rel);
+	return fd;
+}
+
+gboolean
+axis_download_conn_put_marker(
+	AxisDownloadConn  *conn,
+	const gchar       *folder,
+	gchar            **name,
+	gchar            **place,
+	GError           **error
+){
+	AxisVolumeGuard *guard = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *marker = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%u%09u%09u", g_random_int_range(1, 10),
+		(guint)g_random_int_range(0, 1000000000), (guint)g_random_int_range(0, 1000000000));
+	gint dir = open_for_marker(conn->owner, conn->target->info->id, folder, TRUE, &guard, place, error);
+	gint fd;
+
+	if (dir < 0)
+		return FALSE;
+	fd = axis_volume_write_direct_create(guard, dir, marker, &local);
+	if (fd >= 0)
+		close(fd);
+	close(dir);
+	axis_volume_guard_release(guard);
+	if (fd < 0) {
+		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP, "Axis cannot write in %s: %s", folder,
+			local->message);
+		return FALSE;
+	}
+	*name = g_steal_pointer(&marker);
+	return TRUE;
+}
+
+void
+axis_download_conn_take_marker(
+	AxisDownloadConn *conn,
+	const gchar      *folder,
+	const gchar      *name
+){
+	AxisVolumeGuard *guard = NULL;
+	g_autoptr(GError) local = NULL;
+	gint dir = open_for_marker(conn->owner, conn->target->info->id, folder, FALSE, &guard, NULL, &local);
+
+	if (dir >= 0) {
+		(void)axis_volume_write_unlink_temp(guard, dir, name, 0, TRUE, NULL, &local);
+		close(dir);
+		axis_volume_guard_release(guard);
+	}
+	if (local != NULL)
+		g_message("downloads: the empty file %s, which checked the folder of a download client, stays: %s", name,
+			local->message);
 }
 
 /* Records that the folder of @download_id could not be removed (@words), since

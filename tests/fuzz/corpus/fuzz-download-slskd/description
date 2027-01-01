@@ -1,0 +1,1 @@
+8{"v": 1, "user": "made up", "folder": "@@x\\Album", "parts": [{"disc": 1, "batch": "00000001-1111-4222-8333-444444444444", "files": [{"name": "@@x\\Album\\CD1\\01.mp3", "size": 9, "track": 1}]}, {"disc": 2, "batch": "00000002-1111-4222-8333-444444444444", "files": [{"name": "@@x\\Album\\CD2\\01.mp3", "size": 9, "track": 1}]}]}

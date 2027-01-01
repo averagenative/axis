@@ -343,6 +343,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/download/axis-download-sabnzbd-parse.c $(SRCDIR)/download/axis-download-words.c \
                     $(SRCDIR)/download/axis-download-deluge-parse.c \
                     $(SRCDIR)/download/axis-download-qbittorrent-parse.c \
+                    $(SRCDIR)/download/axis-download-slskd-parse.c \
                     $(SRCDIR)/indexer/axis-indexer-model.c $(SRCDIR)/indexer/axis-indexer-prowlarr-parse.c \
                     $(SRCDIR)/indexer/axis-indexer-xml.c $(SRCDIR)/indexer/axis-indexer-newznab-parse.c \
                     $(SRCDIR)/indexer/axis-indexer-sites-parse.c $(SRCDIR)/indexer/axis-indexer-jackett-parse.c \

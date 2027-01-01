@@ -260,8 +260,9 @@ client_form(
 		for (i = 0; i < axis_downloads_n_kinds(downloads); i++) {
 			const AxisDownloadKindInfo *kind = axis_downloads_kind_at(downloads, i);
 
-			/* A built-in kind's one client is Axis's own: none is added. */
-			if (kind->builtin)
+			/* A built-in kind's one client is Axis's own: none is added.  One
+			 * that needs its downloads folder named has no form here yet. */
+			if (kind->builtin || kind->folder_name != NULL)
 				continue;
 			g_ptr_array_add(names, (gpointer)kind->name);
 			g_ptr_array_add(labels, (gpointer)kind->label);

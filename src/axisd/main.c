@@ -45,6 +45,7 @@
 #include "download/axis-download-deluge.h"
 #include "download/axis-download-qbittorrent.h"
 #include "download/axis-download-sabnzbd.h"
+#include "download/axis-download-slskd.h"
 #include "probe/axis-sandbox.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-cardigann.h"
@@ -1722,7 +1723,8 @@ serve(
 	downloads = axis_downloads_new(pool, storage, settings);
 	if (!axis_downloads_add_kind(downloads, axis_download_sabnzbd_kind(), error) ||
 	    !axis_downloads_add_kind(downloads, axis_download_deluge_kind(), error) ||
-	    !axis_downloads_add_kind(downloads, axis_download_qbittorrent_kind(), error))
+	    !axis_downloads_add_kind(downloads, axis_download_qbittorrent_kind(), error) ||
+	    !axis_downloads_add_kind(downloads, axis_download_slskd_kind(), error))
 		return 1;
 	add_plugin_kinds(plugins, downloads, NULL, NULL);
 	downloads_ui = axis_web_downloads_new(downloads, storage, hub);

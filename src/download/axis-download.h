@@ -184,12 +184,15 @@ axis_downloads_find_kind(
 /**
  * AxisDownloadTuning:
  * @request_timeout_ms: one request's deadline (0: the default)
+ * @peer_waits_percent: what a kind's waits for somebody else than its client
+ *   last, in hundredths of what they are (0: all of it)
  *
  * For tests.
  */
 typedef struct
 {
 	guint request_timeout_ms;
+	guint peer_waits_percent;
 } AxisDownloadTuning;
 
 void
@@ -336,7 +339,7 @@ axis_downloads_get_client(
  *   does not change)
  * @address: as typed: an http or https origin
  * @accept_untrusted: accept a certificate that does not verify
- * @category: as typed (empty: "axis")
+ * @category: as typed (empty: "axis", or the kind's own default)
  * @priority: what its downloads get
  * @enabled: whether it is used
  * @secret: (nullable): a new secret; %NULL or "" keeps the stored one (an
@@ -346,6 +349,10 @@ axis_downloads_get_client(
  * @username: (nullable): the user name for a kind whose login takes one: %NULL
  *   keeps the stored one (an edit) or sets none (a new client), "" removes it;
  *   at most 128 characters, no control characters
+ * @downloads_folder: (nullable): the client's folder of finished downloads, as
+ *   the client sees it: an absolute path, for a kind that Axis cannot ask for
+ *   it (AxisDownloadKindInfo.folder_name), which cannot be without; %NULL keeps
+ *   the stored one (an edit)
  *
  * What an administrator submitted.
  */
@@ -361,6 +368,7 @@ typedef struct
 	const gchar          *secret;
 	const gchar          *base_path;
 	const gchar          *username;
+	const gchar          *downloads_folder;
 } AxisDownloadClientSpec;
 
 /**

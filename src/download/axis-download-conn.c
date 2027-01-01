@@ -69,6 +69,14 @@ words_to_show(
 	return axis_http_blank_secret(text, secret, SECRET_PART_BYTES, FALSE);
 }
 
+gchar *
+axis_download_conn_words(
+	AxisDownloadConn *conn,
+	const gchar      *text
+){
+	return text != NULL ? words_to_show(text, conn->secret) : NULL;
+}
+
 static gboolean
 finish(
 	AxisDownloadConn  *conn,
@@ -285,7 +293,8 @@ axis_download_conn_get_refs(
 	*refs = NULL;
 	params[0] = client_text;
 	/* (One that failed and was never sent has no time of its sending.) */
-	if (!axis_db_pool_exec(conn->owner->pool, "SELECT client_ref, state FROM download"
+	if (!axis_db_pool_exec(conn->owner->pool, "SELECT client_ref, state, id,"
+	        " (extract(epoch FROM created_at) * 1000000)::bigint FROM download"
 	        " WHERE client_id = $1::bigint AND client_ref IS NOT NULL"
 	        " AND (state IN ('sending', 'queued', 'downloading', 'paused', 'completed')"
 	        "  OR (state = 'failed' AND sent_at IS NULL AND finished_at > now() - interval '1 day'))"
@@ -297,6 +306,16 @@ axis_download_conn_get_refs(
 
 		ref->client_ref = g_strdup(axis_db_result_get_text(rows, i, 0));
 		(void)axis_download_state_from_string(axis_db_result_get_text(rows, i, 1), &ref->state);
+		ref->settled = TRUE;
+		if (ref->state == AXIS_DOWNLOAD_SENDING) {
+			gint64 id = 0;
+			gint64 created_us = 0;
+
+			axis_db_result_get_int64(rows, i, 2, &id);
+			axis_db_result_get_int64(rows, i, 3, &created_us);
+			ref->settled = !axis_download_is_sending(conn->owner, id) &&
+				g_get_real_time() >= axis_download_settled_at(conn->owner, conn->kind, created_us);
+		}
 		g_ptr_array_add(*refs, ref);
 	}
 	return TRUE;
@@ -409,6 +428,103 @@ session_for(
 	return session;
 }
 
+/* The client's turn is let go: nothing of the slot is used until it is taken
+ * again, since its session may be another call's meanwhile, or be made
+ * again. */
+static void
+let_go(AxisDownloadConn *conn)
+{
+	if (conn->own_session == NULL)
+		axis_http_session_set_cancellable(conn->slot->session, NULL);
+	conn->session = NULL;
+	g_mutex_unlock(&conn->slot->call);
+}
+
+/* The turn again, with the configuration that this call began with: the
+ * slot's session while it is still that one's, else one of its own. */
+static void
+take_again(AxisDownloadConn *conn)
+{
+	AxisDownloadSlot *slot = conn->slot;
+
+	g_mutex_lock(&slot->call);
+	if (conn->own_session != NULL) {
+		conn->session = conn->own_session;
+	} else if (slot->session != NULL && slot->session_stamp == conn->target->stamp) {
+		conn->session = slot->session;
+		axis_http_session_set_cancellable(conn->session, conn->cancel);
+	} else {
+		/* (Its address was read just before: this cannot fail.) */
+		conn->own_session = session_for(conn->owner, conn->target, conn->kind, 0, NULL);
+		axis_http_session_set_cancellable(conn->own_session, conn->cancel);
+		conn->session = conn->own_session;
+	}
+}
+
+guint
+axis_download_conn_wait_ms(
+	AxisDownloadConn *conn,
+	guint             usual_ms
+){
+	guint percent = conn->owner->tuning.peer_waits_percent;
+
+	return percent != 0 ? MAX(1, usual_ms / 100 * percent) : usual_ms;
+}
+
+gboolean
+axis_download_conn_pause(
+	AxisDownloadConn  *conn,
+	guint              ms,
+	GError           **error
+){
+	GPollFD fd;
+	gint64 end = g_get_monotonic_time() + (gint64)ms * 1000;
+	gboolean cancelled = FALSE;
+
+	g_return_val_if_fail(conn != NULL && conn->session != NULL, FALSE);
+
+	let_go(conn);
+	if (!g_cancellable_make_pollfd(conn->cancel, &fd)) {
+		/* (No descriptor left: in short steps.) */
+		while (!(cancelled = g_cancellable_is_cancelled(conn->cancel)) && g_get_monotonic_time() < end)
+			g_usleep(50 * 1000);
+	} else {
+		while (!(cancelled = g_cancellable_is_cancelled(conn->cancel))) {
+			gint64 left = end - g_get_monotonic_time();
+
+			if (left <= 0)
+				break;
+			g_poll(&fd, 1, (gint)(left / 1000) + 1);
+		}
+		g_cancellable_release_fd(conn->cancel);
+	}
+	take_again(conn);
+	if (!cancelled)
+		return TRUE;
+	g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED, "stopped while it waited");
+	return FALSE;
+}
+
+const gchar *
+axis_download_conn_get_downloads_folder(AxisDownloadConn *conn)
+{
+	return conn->target->info->downloads_folder;
+}
+
+gboolean
+axis_download_conn_folder_checked(AxisDownloadConn *conn)
+{
+	return conn->slot->folder_stamp == conn->target->stamp &&
+		conn->slot->folder_maps == g_atomic_int_get(&conn->owner->maps_changed);
+}
+
+void
+axis_download_conn_set_folder_checked(AxisDownloadConn *conn)
+{
+	conn->slot->folder_stamp = conn->target->stamp;
+	conn->slot->folder_maps = g_atomic_int_get(&conn->owner->maps_changed);
+}
+
 gboolean
 axis_download_conn_post_within(
 	AxisDownloadConn    *conn,
@@ -420,7 +536,6 @@ axis_download_conn_post_within(
 	GBytes             **answer,
 	GError             **error
 ){
-	AxisDownloadSlot *slot;
 	AxisHttpSession *session;
 	AxisHttpResponse response;
 	g_autofree gchar *full = NULL;
@@ -439,29 +554,9 @@ axis_download_conn_post_within(
 	axis_http_session_set_cancellable(session, conn->cancel);
 	full = prefixed(conn, path);
 
-	/* The client's turn is let go while this waits.  Nothing of the slot is
-	 * used meanwhile: its session may be another call's, or be made again. */
-	slot = conn->slot;
-	if (conn->own_session == NULL)
-		axis_http_session_set_cancellable(slot->session, NULL);
-	conn->session = NULL;
-	g_mutex_unlock(&slot->call);
+	let_go(conn);
 	ok = axis_http_session_post(session, full, content_type, body, headers, answer, &response, &local);
-	g_mutex_lock(&slot->call);
-
-	/* What this call goes on with is the configuration that it began with:
-	 * the slot's session while it is still that one's, else one of its own. */
-	if (conn->own_session != NULL) {
-		conn->session = conn->own_session;
-	} else if (slot->session != NULL && slot->session_stamp == conn->target->stamp) {
-		conn->session = slot->session;
-		axis_http_session_set_cancellable(conn->session, conn->cancel);
-	} else {
-		/* (Its address was read just before: this cannot fail.) */
-		conn->own_session = session_for(conn->owner, conn->target, conn->kind, 0, NULL);
-		axis_http_session_set_cancellable(conn->own_session, conn->cancel);
-		conn->session = conn->own_session;
-	}
+	take_again(conn);
 	axis_http_session_free(session);
 	return finish(conn, ok, &response, local, error);
 }

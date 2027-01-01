@@ -486,15 +486,15 @@ find_for_sending(
 }
 
 /* When the client's list may say what became of a record left 'sending'. */
-static gint64
-settled_at_us(
+gint64
+axis_download_settled_at(
 	AxisDownloads              *self,
 	const AxisDownloadKindInfo *kind,
-	const AxisDownloadInfo     *record
+	gint64                      created_us
 ){
 	if (kind->reconcile_after_s == 0)
-		return record->created_us + (gint64)AXIS_DOWNLOAD_RECONCILE_AFTER_S * G_USEC_PER_SEC;
-	return MAX(record->created_us, self->started_us) + (gint64)kind->reconcile_after_s * G_USEC_PER_SEC;
+		return created_us + (gint64)AXIS_DOWNLOAD_RECONCILE_AFTER_S * G_USEC_PER_SEC;
+	return MAX(created_us, self->started_us) + (gint64)kind->reconcile_after_s * G_USEC_PER_SEC;
 }
 
 static gboolean
@@ -633,7 +633,7 @@ poll_call(
 		Change *change;
 
 		if (record->state == AXIS_DOWNLOAD_SENDING) {
-			if (axis_download_is_sending(self, record->id) || now_us < settled_at_us(self, kind, record)) {
+			if (axis_download_is_sending(self, record->id) || now_us < axis_download_settled_at(self, kind, record->created_us)) {
 				if (record->client_ref != NULL)
 					g_hash_table_add(taken, record->client_ref);
 				continue;

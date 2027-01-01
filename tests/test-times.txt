@@ -177,6 +177,7 @@ test-download-deluge 145
 test-download-direct 430
 test-download-qbittorrent 292
 test-download-sabnzbd 138
+test-download-slskd 90
 test-download-words 0
 test-estimate 1
 test-estimate-db 36
