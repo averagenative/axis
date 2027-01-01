@@ -473,6 +473,19 @@ test_fit_other_album(void)
 	assert_refused(&album, names->str, "no_fit");
 }
 
+/* One song over among eleven of the album's: the fit leaves no file over. */
+static void
+test_fit_one_over(void)
+{
+	g_autoptr(GString) files = g_string_new(NULL);
+	Album album;
+
+	album_init(&album);
+	add_songs(files, DIR, 0, N_SONGS - 1, 1, "mp3", 7240000, "\"length\":225");
+	add_file(files, DIR "\\\\Another Evening Entirely.mp3", 24000000, "\"length\":900");
+	assert_refused(&album, files->str, "no_fit");
+}
+
 /* ── The rate ───────────────────────────────────────────────────── */
 
 /* The worked examples of design.md section 15: twelve files of 2,700 seconds. */
@@ -723,6 +736,91 @@ test_choose_refused_last(void)
 	g_assert_cmpstr(((const AxisMusicSoulseekFolder *)g_ptr_array_index(chosen, 1))->user, ==, "user1");
 }
 
+/* And so does one of a better format that has a refused word. */
+static void
+test_choose_refused_better(void)
+{
+	g_autoptr(GPtrArray) words = g_ptr_array_new();
+	g_autoptr(GString) live = g_string_new(NULL);
+	g_autoptr(GString) good = g_string_new(NULL);
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+	g_autofree gchar *both = NULL;
+	g_autoptr(AxisSlskdAnswers) answers = NULL;
+	g_autoptr(GPtrArray) chosen = NULL;
+	Album album;
+
+	album_init(&album);
+	g_ptr_array_add(words, (gpointer)"live");
+	album.rules.refused_words = words;
+	add_songs(live, "Music\\\\Copperfen Nights Live", 0, N_SONGS, 1, "mp3", 7240000, NULL);
+	add_songs(good, DIR, 0, N_SONGS, 1, "flac", 30000000, NULL);
+	a = peer_json("user1", live->str, NULL, NULL);
+	b = peer_json("user2", good->str, NULL, NULL);
+	both = g_strdup_printf("%s,%s", a, b);
+	answers = answers_of(both);
+	chosen = axis_music_soulseek_folders_choose(answers, &album.wanted, &album.judge, NULL);
+	g_assert_cmpuint(chosen->len, ==, 2);
+	g_assert_cmpstr(((const AxisMusicSoulseekFolder *)g_ptr_array_index(chosen, 0))->user, ==, "user2");
+}
+
+/* Long names of many songs: what is stored stays within its bound. */
+static void
+test_choose_text_bound(void)
+{
+	enum { MANY = 100 };
+	g_autofree AxisMusicTrackFacts *tracks = g_new0(AxisMusicTrackFacts, MANY);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GString) peers = g_string_new(NULL);
+	g_autoptr(AxisSlskdAnswers) answers = NULL;
+	g_autoptr(GPtrArray) chosen = NULL;
+	gsize text = 0;
+	Album album;
+	guint i;
+	guint k;
+
+	album_init(&album);
+	for (i = 0; i < MANY; i++) {
+		g_autofree gchar *long_name = g_strnfill(150, 'a' + (gchar)(i % 26));
+
+		g_ptr_array_add(names, g_strdup_printf("Song %u %s", i + 1, long_name));
+		tracks[i].medium = 1;
+		tracks[i].position = tracks[i].index = (gint)i + 1;
+		tracks[i].length_ms = 225000;
+		tracks[i].title = g_ptr_array_index(names, i);
+	}
+	album.releases[0].facts.tracks = tracks;
+	album.releases[0].facts.n_tracks = MANY;
+	album.wanted.n_releases = 1;
+	album.judge.length_ms = MANY * 225000;
+	for (k = 0; k < 9; k++) {
+		g_autoptr(GString) files = g_string_new(NULL);
+		g_autofree gchar *user = g_strdup_printf("user%u", k);
+		g_autofree gchar *peer = NULL;
+
+		for (i = 0; i < MANY; i++) {
+			g_autofree gchar *name = g_strdup_printf(DIR "\\\\%02u - %s.mp3", i + 1, (const gchar *)g_ptr_array_index(names, i));
+
+			add_file(files, name, 7240000, NULL);
+		}
+		peer = peer_json(user, files->str, NULL, NULL);
+		g_string_append_printf(peers, "%s%s", k > 0 ? "," : "", peer);
+	}
+	answers = answers_of(peers->str);
+	g_assert_cmpuint(answers->peers->len, ==, 9);
+	chosen = axis_music_soulseek_folders_choose(answers, &album.wanted, &album.judge, NULL);
+	for (i = 0; i < chosen->len; i++) {
+		g_autofree gchar *parts = axis_music_soulseek_parts_json(g_ptr_array_index(chosen, i));
+		g_autofree gchar *files = axis_music_soulseek_files_json(g_ptr_array_index(chosen, i));
+
+		text += strlen(parts) + strlen(files);
+	}
+	g_test_message("%u folders, %" G_GSIZE_FORMAT " bytes", chosen->len, text);
+	g_assert_cmpuint(chosen->len, >, 0);
+	g_assert_cmpuint(chosen->len, <, 9);
+	g_assert_cmpuint(text, <=, AXIS_MUSIC_SOULSEEK_MAX_TEXT);
+}
+
 /* ── The listing, and what is stored and sent ───────────────────── */
 
 static GPtrArray *
@@ -801,6 +899,7 @@ test_stored_and_sent(void)
 	g_autoptr(GString) files = g_string_new(NULL);
 	g_autoptr(AxisMusicSoulseekFolder) folder = NULL;
 	g_autoptr(AxisMusicSoulseekFolder) again = NULL;
+	g_autoptr(AxisMusicSoulseekFolder) one = NULL;
 	g_autoptr(AxisSlskdDescription) description = NULL;
 	g_autoptr(GBytes) bytes = NULL;
 	g_autofree gchar *parts = NULL;
@@ -830,6 +929,13 @@ test_stored_and_sent(void)
 	g_assert_null(axis_music_soulseek_folder_read(folder->user, "a\\..\\b", parts, stored));
 	g_assert_null(axis_music_soulseek_folder_read(folder->user, folder->folder, parts,
 		"[{\"name\":\"..\",\"part\":0,\"size\":1}]"));
+	g_assert_null(axis_music_soulseek_folder_read(folder->user, folder->folder, parts,
+		"[{\"name\":\"a\\u0001.mp3\",\"part\":0,\"size\":1}]"));
+	g_assert_nonnull(one = axis_music_soulseek_folder_read(folder->user, folder->folder, parts,
+		"[{\"name\":\"a.mp3\",\"part\":0,\"size\":1}]"));
+	g_assert_null(axis_music_soulseek_folder_read(folder->user, folder->folder,
+		"[{\"disc\":1,\"folder\":\"a\",\"separator\":\"/\"},{\"disc\":2,\"folder\":\"a\\\\..\\\\b\",\"separator\":\"/\"}]",
+		"[{\"name\":\"a.mp3\",\"part\":0,\"size\":1}]"));
 	g_assert_null(axis_music_soulseek_folder_read(folder->user, folder->folder, parts,
 		"[{\"name\":\"a\\\\b.mp3\",\"part\":0,\"size\":1}]"));
 	g_assert_null(axis_music_soulseek_folder_read(folder->user, folder->folder, parts,
@@ -899,6 +1005,9 @@ main(int argc, char **argv)
 	g_test_add_func("/music/soulseek-folder/slashes", test_folder_slashes);
 	g_test_add_func("/music/soulseek-folder/part-and-had", test_fit_part_and_had);
 	g_test_add_func("/music/soulseek-folder/other-album", test_fit_other_album);
+	g_test_add_func("/music/soulseek-folder/one-over", test_fit_one_over);
+	g_test_add_func("/music/soulseek-folder/choose-refused-better", test_choose_refused_better);
+	g_test_add_func("/music/soulseek-folder/choose-text-bound", test_choose_text_bound);
 	g_test_add_func("/music/soulseek-folder/rate-examples", test_rate_examples);
 	g_test_add_func("/music/soulseek-folder/rate-album", test_rate_album);
 	g_test_add_func("/music/soulseek-folder/formats", test_rate_lossless);

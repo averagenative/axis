@@ -845,7 +845,8 @@ axis_music_soulseek_folders_choose(
 		gsize length = strlen(parts) + strlen(files);
 
 		/* (A person may answer twice: one folder of each all the same.) */
-		if (g_hash_table_contains(users, folder->user) || chosen->len >= AXIS_MUSIC_SOULSEEK_MAX_FOLDERS || length > AXIS_MUSIC_SOULSEEK_MAX_TEXT - text) {
+		if (g_hash_table_contains(users, folder->user) || chosen->len >= AXIS_MUSIC_SOULSEEK_MAX_FOLDERS ||
+		    length > AXIS_MUSIC_SOULSEEK_MAX_TEXT - text) {
 			axis_music_soulseek_folder_free(folder);
 			continue;
 		}

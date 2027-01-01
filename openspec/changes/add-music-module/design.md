@@ -3266,6 +3266,38 @@ The live check:
 - It uses Podman alone. Docker's own name server may pass a name on to the host's even from a network with no route out, and the network here has no name server at all. Before slskd starts, a container of the same image on the same network has to prove that it has no default route and that an address outside is unreachable. The same proof runs in slskd's own container. slskd's address of the Soulseek server is set to the loopback besides. The test program itself refuses a URL that is not `http://127.0.0.1:` and a port, and a container whose name does not begin with `axis-slskd-test-`, before it makes any call.
 - A relay agent takes no connection before it is connected to its controller, and a controller refuses an agent that hands it no index of its shares. So that mode starts a second slskd as the controller, kept from the network in the same ways, and the agent runs without `SLSKD_NO_SHARE_SCAN`; it shares nothing.
 
+**As built, where the third pull request, the releases and the grab, differs from this section or adds to it.** Each has its reason:
+
+The releases:
+
+- The endings `.aac`, `.alac`, `.oga`, `.aiff`, `.wma` and `.mka` are refused as another format than the table has: no profile takes them, and a fetch of them would be for nothing.
+- A folder whose answer lacks songs ranks after every whole folder of the same format, not after every folder of every format. A person who prefers MP3 V0 gets the V0 folder that is to be listed before a whole folder of FLAC.
+- A peer that answers a search more than once has one folder in the kept answer all the same, its best.
+- While the kept answer has a folder of a preferred format that can be taken, a person's search asks nobody. When it has none, Soulseek is asked anew and the list says both: what the kept answer holds, and that Soulseek answers later.
+- The folders of the answer that Search by hand waited for are added to its list, each once, and the whole list is ranked again. A release that was in the list before is ranked by what is stored of it, which does not hold its indexer's category. The list keeps at most 50 releases.
+- A peer that could not be reached is stored as one that rests for an hour, so that one rule keeps it from every search, listing and fetch.
+- The uses of an answer's listings are kept for as long as the answer is, since its cap of 3 is counted from them.
+
+The fetch:
+
+- A queued fetch whose folder is still to be listed is dropped also when the day's listings are used, for the same reason as when the day's fetches are: the next day may be far.
+- A listing of a whole folder that gives another format than the folder was grabbed for refuses the folder. The search ranked it by that format.
+- A batch names no search of slskd's (`searchId`): Axis has deleted the search at slskd by then.
+- A grab that was never sent, because its fetch was dropped or slskd did not take it, is closed as `not_sent`, and as `failed` only when slskd had it. The strike holds the fault in both cases, and the album's search is queued in both.
+- A send that Axis itself ends between two discs (a stop, a switch, a grab that was closed) is no one's fault and has no strike. The downloads layer asks the sender before each later batch (`AxisDownloadRequest.go_on`); no other caller sets it, and no other kind asks.
+- A request that slskd refused with a 400 counts as a strike of slskd's too, besides its entry on the blocklist with no end. A download that failed as `not_sent` after an uncertain send is slskd's, and one that slskd no longer has is no one's.
+- When slskd does not answer the question of why a download failed, nothing is concluded for an hour. Then it is slskd's fault.
+- The ten minutes of a stall count from when a file of the fetch began to move (`music_soulseek_fetch.next_at`), or from the last new byte. Counted from the download's last progress alone, a fetch that waited an hour in its peer's queue would be taken for stalled at its first read.
+- A removed album's fetch has its cancel recorded with no list of transfers, because its grab, by which they are read, is gone with the album. The transfers are cancelled and removed by the batch ids on the download's row, as for every fetch.
+- **Allow again** ends the ban. The folder that the peer refused stays on the album's blocklist, where a person removes it as any other entry.
+- While a fetch is at slskd, the job has a turn at least once a minute, also with the source switched off, so that its limits hold.
+
+The shared code: `axis_acquire_extend_list()`, `axis_acquire_block_closed()` and `axis_acquire_retry_after()`, and `AxisAcquireSending` in the place of the file that `axis_acquire_send_claimed()` took; `axis_slskd_fetch_read()`, which reads a download's batches and asks the network nothing. Only Music's fetches call them.
+
+The import: the one check holds for MP3 alone, the only format whose class is a matter of its rate. A folder that says FLAC and holds MP3 is refused by the checks that were there. And the import reads the source of a Soulseek release (CD, WEB, vinyl) from the folder's own name alone, not from the user's or from the folders above it.
+
+The tests: those of the pure code are in `tests/test-music-soulseek-folder.c`, and those of the releases, the fetch and the import in `tests/test-music-soulseek-fetch.c`, because one test program has a time limit. Both use the fixture `tests/axis-test-soulseek.h`. Besides those listed below there are `/music/soulseek/list-extended`, `/music/soulseek/fetch-sent`, `/music/soulseek/fetch-busy`, `/music/soulseek/queued-fetch-switched-off`, `/music/soulseek/stopped-while-listed`, `/music/soulseek/stopped-while-sent`, `/music/soulseek/failure-unread`, `/music/soulseek/hand-grab-refused`, `/music/soulseek/kept-folder-waits`, `/music/soulseek/removed-by-person`, `/music/soulseek/concluded-once`, `/music/soulseek/claim-of-refused`, `/music/soulseek/class-above-grab`, `/music/soulseek/class-of-others`, `/music/soulseek/other-kinds-unchanged`, `/download/slskd/gap-lets-go` and `/download/slskd/go-on-asked`. There is no page and no notice yet: they come with the fourth pull request, and until then nothing calls `axis_music_soulseek_allow_peer()` but its test.
+
 ### Hostile peers
 
 Every name, folder, size, claim and file comes from a stranger. What stops each:

@@ -21,6 +21,7 @@
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies-private.h"
 #include "modules/music/axis-music-soulseek-folder.h"
+#include "modules/music/axis-music-soulseek-private.h"
 #include "modules/tv/axis-tv-private.h"
 
 #define BATCH   "POST /api/v0/transfers/downloads/batches"
@@ -250,6 +251,26 @@ test_kept_answer(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE music_profile SET wait_days = 0 WHERE name = 'Lossless'");
 	take(fx, id, "peer one:");
 	g_assert_cmpuint(posts(fx), ==, 1);
+}
+
+/* A kept folder that is not preferred waits while a person's search asks anew. */
+static void
+test_kept_folder_waits(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .ext = "mp3", .kbps = 325 };
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	g_assert_cmpint(answered(fx, id, "manual"), ==, 1);
+	step(fx, MINUTE);
+	assert_search(fx, id, "manual", "waiting");
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 2);
+	forget_jobs(fx);
+	take(fx, id, "peer one:");
 }
 
 static void
@@ -761,8 +782,10 @@ test_listing_refused_once(Fixture *fx, gconstpointer data)
 	static const gchar *const answers[] = {
 		"[{\"name\":\"Music\\\\Another\",\"files\":[]}]",
 		"[{\"name\":\"Music\\\\Copperfen Nights\",\"files\":[]}]",
-		"{}"
+		"{}",
+		"" /* eleven songs of the twelve */
 	};
+	const Offer lacks = { .user = "peer one", .to = 11 };
 	const Offer part = { .user = "peer one", .to = 9 };
 	gint64 id = copperfen(fx);
 	guint i;
@@ -774,6 +797,8 @@ test_listing_refused_once(Fixture *fx, gconstpointer data)
 	for (i = 0; i < G_N_ELEMENTS(answers); i++) {
 		take(fx, id, "peer one:");
 		axis_test_slskd_set(&fx->slskd->folder_answer, answers[i]);
+		if (*answers[i] == '\0')
+			listing(fx, &lacks);
 		go(fx);
 		assert_fetch(fx, "dropped");
 		assert_problem(fx, "its peer's own listing of it refused it");
@@ -875,17 +900,32 @@ test_spent_answer_asked_again(Fixture *fx, gconstpointer data)
 	g_free(search(fx, id, "list"));
 	(void)turn(fx);
 	g_assert_cmpuint(posts(fx), ==, 1);
+	/* On the album's blocklist, and no longer. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_blocklist (album_id, key, name_key, release_name, reason, reason_text,"
+		" expires_at) SELECT s.album_id, 'name:' || f.key, f.key, f.username || ':' || f.folder, 'failed', 'it is of a test', now() - interval '1 second'"
+		" FROM music_soulseek_folder f JOIN music_soulseek_search s ON s.id = f.search_id");
+	step(fx, MINUTE);
+	g_free(search(fx, id, "list"));
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_blocklist SET expires_at = now() + interval '1 hour'");
+	step(fx, MINUTE);
+	g_free(search(fx, id, "list"));
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 2);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_blocklist");
+	axis_test_slskd_forget_calls(fx->slskd);
 	axis_test_db_exec(fx->t->db, "INSERT INTO music_soulseek_peer (username, banned_at, why) VALUES ('peer one', now(), 'it"
 		" banned Axis')");
 	step(fx, 3600);
 	assert_search(fx, id, "scheduled", "none_acceptable");
 	(void)turn(fx);
-	g_assert_cmpuint(posts(fx), ==, 1);
+	g_assert_cmpuint(posts(fx), ==, 0);
 	assert_search(fx, id, "manual", "none_acceptable");
 	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_search WHERE how LIKE '%Soulseek, from an answer that was kept: 1"
-		" release; Soulseek, which answers later'"), ==, 1);
+		" release; Soulseek, which answers later' AND cause = 'manual'"), ==, 1);
 	(void)turn(fx);
-	g_assert_cmpuint(posts(fx), ==, 2);
+	g_assert_cmpuint(posts(fx), ==, 1);
 }
 
 /* The listings of a day at half the budget. */
@@ -1096,6 +1136,7 @@ fails(
 ){
 	AxisTestSlskdTransfer *t = axis_test_slskd_transfer(fx->slskd, fx->slskd->transfers->len - 3);
 
+	assert_fetch(fx, "sent");
 	axis_test_slskd_move(fx->slskd, t, state, words);
 	follow(fx);
 	(void)turn(fx);
@@ -1360,6 +1401,8 @@ test_three_bans_stop(Fixture *fx, gconstpointer data)
 	problem = resume(fx);
 	g_assert_null(problem);
 	assert_stop(fx, "");
+	/* (Ten quiet minutes come after the press.) */
+	step(fx, 10 * MINUTE);
 	take(fx, id, "peer four:");
 	go(fx);
 	fails(fx, "Completed, Rejected", "Banned");
@@ -1436,6 +1479,99 @@ test_blocklist_expires(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(list, "blocklisted"));
 	axis_test_db_exec(fx->t->db, "UPDATE music_blocklist SET expires_at = now() - interval '1 second'");
 	take(fx, id, "peer one:");
+}
+
+/* A person's removal of the download on Axis's own page is nobody's fault, and
+ * what follows is as for every kind: no search takes it again by itself. */
+static void
+test_removed_by_person(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	g_assert_true(axis_downloads_remove(fx->downloads, number(fx, "SELECT id FROM download"), TRUE, &error));
+	g_assert_no_error(error);
+	follow(fx);
+	(void)turn(fx);
+	assert_strike(fx, "");
+	g_assert_cmpint(rests(fx, "peer one"), ==, -1);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 0);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_fetch WHERE ended_at IS NULL"), ==, 0);
+}
+
+/* The follow-up and the source's turn conclude one end at the same moment: it
+ * is counted once. */
+static gpointer
+follow_along(gpointer data)
+{
+	follow(data);
+	return NULL;
+}
+
+static void
+test_concluded_once(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+	GThread *thread;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	all_move(fx, "Completed, TimedOut", NULL);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM music_soulseek_source FOR UPDATE", 0, NULL, &row, &error));
+	thread = g_thread_new("follow", follow_along, fx);
+	/* It read the end, and waits for the source's row. */
+	while (number(fx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type ="
+	        " 'Lock'") == 0)
+		g_usleep(5000);
+	g_assert_true(axis_db_conn_exec(conn, "INSERT INTO music_soulseek_strike (folder_key, username, person, fault) SELECT"
+		" folder_key, username, person, 'peer' FROM music_soulseek_fetch", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET ended_at = now(), problem = 'it is of a test'", 0,
+		NULL, NULL, &error));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_thread_join(thread);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_strike"), ==, 1);
+	assert_problem(fx, "it is of a test");
+	assert_grab(fx, "failed");
+}
+
+/* A folder that was refused or went between the search and its claim is not
+ * claimed, with the reason. */
+static void
+test_claim_of_refused(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	g_autoptr(AxisAcquireWant) want = axis_acquire_want_new();
+	g_autoptr(GError) error = NULL;
+	AxisAcquireGrabSpec spec;
+	AxisDbConn *conn;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	(void)answered(fx, id, "manual");
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_folder SET refused = 'it is of a test'");
+	memset(&spec, 0, sizeof(spec));
+	spec.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	spec.release_id = number(fx, "SELECT id FROM music_soulseek_folder");
+	want->owner_id = id;
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_false(axis_music_soulseek_claimed(fx->music, conn, want, &spec, 1, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
+	g_assert_nonnull(strstr(want->refusal, "is not kept any more"));
+	axis_db_pool_release(fx->t->pool, conn);
 }
 
 /* ── The turn's checks ──────────────────────────────────────────── */
@@ -2003,6 +2139,33 @@ test_class_below_grab(Fixture *fx, gconstpointer data)
 	g_assert_true(g_str_has_prefix(then, "imported"));
 }
 
+/* Better than its sizes gave is no reason to refuse it, in a format that is not
+ * preferred either. */
+static void
+test_class_above_grab(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .ext = "mp3", .kbps = 247 };
+	g_autofree gchar *made = g_build_filename(fx->t->dir, "made", NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	axis_test_db_exec(fx->t->db, "UPDATE music_profile SET preferred = 1 WHERE name = 'MP3 first'");
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+		" 'MP3 first')");
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	(void)answered(fx, id, "manual");
+	take(fx, id, "peer one:");
+	go(fx);
+	make_songs(made, "mp3-320", "Copperfen Nights", 0, 12);
+	arrive(fx, made);
+	said = import(fx);
+	g_assert_true(g_str_has_prefix(said, "imported"));
+}
+
 /* The same files of any other source are filed as they were before. */
 static void
 test_class_of_others(Fixture *fx, gconstpointer data)
@@ -2431,6 +2594,7 @@ main(int argc, char **argv)
 	ADD("other-kinds-unchanged", test_other_kinds_unchanged);
 	ADD("waits-for-answer", test_waits_for_answer);
 	ADD("kept-answer", test_kept_answer);
+	ADD("kept-folder-waits", test_kept_folder_waits);
 	ADD("long-queue-not-grabbed", test_long_queue_not_grabbed);
 	ADD("stored-bounds", test_stored_bounds);
 	ADD("profile-mp3-first", test_profile_mp3_first);
@@ -2482,6 +2646,10 @@ main(int argc, char **argv)
 	ADD("imported-unchanged", test_imported_unchanged);
 	ADD("refused-at-import", test_refused_at_import);
 	ADD("class-below-grab", test_class_below_grab);
+	ADD("class-above-grab", test_class_above_grab);
+	ADD("removed-by-person", test_removed_by_person);
+	ADD("concluded-once", test_concluded_once);
+	ADD("claim-of-refused", test_claim_of_refused);
 	ADD("other-file-sent", test_other_file_sent);
 	ADD("link-in-folder", test_link_in_folder);
 	ADD("slskd-restart-history", test_slskd_restart_history);
