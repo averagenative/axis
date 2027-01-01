@@ -1622,6 +1622,9 @@ typedef enum
  * @go_on, @go_on_data: (nullable): AxisDownloadRequest's
  * @adopt: nothing is sent: only a download that an earlier call sent before the
  *   daemon's stop is adopted
+ * @hold: a client that is busy, is set up wrong or refuses the key ends
+ *   nothing: the claim stays open, to be sent at a later call (IN_FLIGHT, with
+ *   @failed)
  * @failed: (out): the AxisDownloadError that the client, or the downloads layer
  *   before it, ended with; -1 for none
  */
@@ -1632,6 +1635,7 @@ typedef struct
 	AxisDownloadGoOn  go_on;
 	gpointer          go_on_data;
 	gboolean          adopt;
+	gboolean          hold;
 	gint              failed;
 } AxisAcquireSending;
 

@@ -1509,6 +1509,42 @@ test_go_on_asked(Fixture *fx, gconstpointer data)
 			axis_test_slskd_transfer(fx->slskd, i)->cancelling > 0);
 }
 
+/* Nor is a batch that slskd was too busy for posted again, and then nothing was
+ * asked of anyone. */
+static void
+test_go_on_after_busy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) release = describe(USER, 50, 0, 3);
+	g_autoptr(GBytes) discs = describe(USER, 60, 2, 2);
+	AxisDownloadRequest request;
+	guint i;
+
+	(void)data;
+	memset(&request, 0, sizeof(request));
+	request.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	request.release_name = USER ":Made Up Artist - Made Up Album";
+	request.module = "music";
+	request.go_on = goes_on_once;
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+		gint code = i == 0 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_UNDONE;
+		guint asked = i == 0 ? 1 : 0;
+
+		axis_test_slskd_forget_calls(fx->slskd);
+		request.file = i == 0 ? release : discs;
+		request.go_on_data = &asked;
+		axis_test_slskd_plan(fx->slskd, i == 0 ? 429 : 201, i == 0 ? -2 : -1, NULL);
+		if (i == 1)
+			axis_test_slskd_plan(fx->slskd, 429, -2, NULL);
+		g_assert_false(axis_downloads_add(fx->downloads, &request, NULL, &error));
+		/* (With a first disc at slskd it is not as if nothing was.) */
+		g_assert_error(error, AXIS_DOWNLOAD_ERROR, code);
+		g_assert_nonnull(strstr(error->message, "it is of a test"));
+		g_assert_cmpuint(asked, ==, 2);
+		g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, i == 0 ? 1u : 2u);
+	}
+}
+
 static void
 test_batches_apart(Fixture *fx, gconstpointer data)
 {
@@ -1942,6 +1978,7 @@ main(int argc, char **argv)
 	ADD("batches-apart", test_batches_apart);
 	ADD("gap-lets-go", test_gap_lets_go);
 	ADD("go-on-asked", test_go_on_asked);
+	ADD("go-on-after-busy", test_go_on_after_busy);
 	ADD("reconcile-after", test_reconcile_after);
 	ADD("batch-in-progress", test_batch_in_progress);
 	ADD("following", test_following);

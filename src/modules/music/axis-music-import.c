@@ -158,6 +158,7 @@ typedef struct
 	/* What the sizes of a folder of Soulseek's gave, which it was grabbed for;
 	 * AXIS_MUSIC_FORMAT_NONE for every other download. */
 	AxisMusicFormat  grabbed_as;
+	gboolean         waited;	/* and the profile's wait for a preferred format is over */
 	AxisMusicSource  source;
 	/* (Stage 4.)  The album's folder as recorded (music_album.folder,
 	 * stored, nullable), the folders of the person's that hold songs of the
@@ -1284,6 +1285,16 @@ resolve(
 	album->source = AXIS_MUSIC_SOURCE_NONE;
 	if (soulseek && axis_db_result_get_text(grab, 0, 7) != NULL)
 		album->grabbed_as = axis_music_format_from_key(axis_db_result_get_text(grab, 0, 7));
+	if (album->grabbed_as != AXIS_MUSIC_FORMAT_NONE) {
+		g_autoptr(AxisDbResult) wait = NULL;
+
+		/* (As the search counts it: from the album's first search.) */
+		if (!axis_db_conn_exec(conn, "SELECT p.wait_days <= 0 OR coalesce(a.waiting_since + p.wait_days * interval '1 day'"
+		        " <= now(), false) FROM music_album a JOIN music_profile p ON p.id = a.profile_id WHERE a.id = $1::bigint", 1,
+		        params, &wait, error))
+			return FALSE;
+		album->waited = axis_db_result_get_n_rows(wait) > 0 && row_bool(wait, 0, 0);
+	}
 	if (target->grab_release != NULL) {
 		/* (Of a person's folder, its own name alone: what is above it, and whose
 		 * it is, says nothing of the release.) */
@@ -1755,35 +1766,90 @@ mean_kbps(
 	return ms > 0 ? (gint)(bits / ms / 1000.0 + 0.5) : 0;
 }
 
-/* Whether a folder of Soulseek's is less than it was grabbed for, a format that
- * the profile prefers, and is of none that it does: an album that is filed is
- * never replaced, so that it is not filed in the place of the one that was
- * wanted.  By the album's mean, as profile_takes(). */
+/* What the files of @family are, by what the probe read of them: an MP3 album by
+ * its mean, as profile_takes(), and FLAC and ALAC by the depth of the longer
+ * part of it.  NONE when that is not known, or is no format that one could be
+ * taken for in the place of another. */
+static AxisMusicFormat
+files_format(
+	const AxisImportAlbumFile *files,
+	GArray                    *audio,
+	Family                     family,
+	gint                       kbps
+){
+	gint64 deep = 0;
+	gint64 plain = 0;
+	guint i;
+
+	if (family == FAMILY_MP3)
+		return kbps > 0 ? axis_music_mp3_class((gint64)kbps * 1000) : AXIS_MUSIC_FORMAT_NONE;
+	if (family == FAMILY_AAC)
+		return AXIS_MUSIC_FORMAT_AAC;
+	if (family != FAMILY_FLAC && family != FAMILY_ALAC)
+		return AXIS_MUSIC_FORMAT_NONE;
+	for (i = 0; i < audio->len; i++) {
+		const AxisMediaInfo *media = files[g_array_index(audio, guint, i)].media;
+
+		if (media->audio_bit_depth <= 0)
+			return AXIS_MUSIC_FORMAT_NONE;
+		*(media->audio_bit_depth > 16 ? &deep : &plain) += MAX(media->duration_ms, 1);
+	}
+	if (family == FAMILY_FLAC)
+		return deep > plain ? AXIS_MUSIC_FORMAT_FLAC_24 : AXIS_MUSIC_FORMAT_FLAC;
+	return deep > plain ? AXIS_MUSIC_FORMAT_ALAC_24 : AXIS_MUSIC_FORMAT_ALAC;
+}
+
+/* Whether files that are @is are less than @than, which they were taken for. */
+static gboolean
+less_than(
+	AxisMusicFormat is,
+	AxisMusicFormat than
+){
+	/* (MP3 320, V0 and the rest are in the order of their rates.) */
+	if (axis_music_format_mp3(is) && axis_music_format_mp3(than))
+		return is > than;
+	if (is == AXIS_MUSIC_FORMAT_FLAC)
+		return than == AXIS_MUSIC_FORMAT_FLAC_24;
+	if (is == AXIS_MUSIC_FORMAT_ALAC)
+		return than == AXIS_MUSIC_FORMAT_ALAC_24;
+	return is == AXIS_MUSIC_FORMAT_AAC && axis_music_format_lossless(than);
+}
+
+/* Whether a folder of Soulseek's, which was taken for a format that the profile
+ * prefers by its sizes and its peer's claims, is less than that and of none
+ * that it prefers, while the album still waits for a preferred one: the profile
+ * does not take it yet, as it would not have at the search, and an album that is
+ * filed is never replaced.  *@is: what its files are. */
 static gboolean
 below_grab(
 	const Album                *album,
 	const AxisImportAlbumFile  *files,
 	GArray                     *audio,
 	Family                      family,
+	AxisMusicFormat            *is,
 	gint                       *kbps
 ){
-	AxisMusicFormat is;
 	gboolean was_preferred = FALSE;
 	guint i;
 
-	if (!axis_music_format_mp3(album->grabbed_as) || family != FAMILY_MP3)
+	if (album->grabbed_as == AXIS_MUSIC_FORMAT_NONE)
 		return FALSE;
 	*kbps = mean_kbps(files, audio);
-	is = axis_music_mp3_class((gint64)*kbps * 1000);
-	/* (MP3 320, V0 and the rest are in the order of their rates.) */
-	if (*kbps <= 0 || is <= album->grabbed_as)
+	*is = files_format(files, audio, family, *kbps);
+	if (*is == AXIS_MUSIC_FORMAT_NONE || !less_than(*is, album->grabbed_as))
 		return FALSE;
 	for (i = 0; i < album->n_preferred; i++) {
-		if (album->formats[i] == is)
+		AxisMusicFormat format = album->formats[i];
+
+		if (format == *is)
 			return FALSE;
-		was_preferred = was_preferred || album->formats[i] == album->grabbed_as;
+		/* (One that is no class by its rate has its least rate alone.) */
+		if (family == FAMILY_MP3 && axis_music_format_mp3(format) && format != AXIS_MUSIC_FORMAT_MP3_320 &&
+		    format != AXIS_MUSIC_FORMAT_MP3_V0 && *kbps >= axis_music_formats_floor(album->formats, album->n_formats, format))
+			return FALSE;
+		was_preferred = was_preferred || format == album->grabbed_as;
 	}
-	return was_preferred;
+	return was_preferred && !album->waited;
 }
 
 /*
@@ -2392,6 +2458,7 @@ decide_files(
 	 * anyway, Grab this one): what was set aside then stays so. */
 	if (album->n_formats > 0 && !target->grab_set_aside) {
 		g_autofree gchar *words = NULL;
+		AxisMusicFormat is = AXIS_MUSIC_FORMAT_NONE;
 		gint kbps = 0;
 
 		if (!profile_takes(album, files, audio, family, &words)) {
@@ -2399,9 +2466,14 @@ decide_files(
 				album->profile != NULL ? album->profile : "of the album");
 			return;
 		}
-		if (below_grab(album, files, audio, family, &kbps)) {
-			refuse(verdict, "Its files are MP3 at %d kbit/s on average; its sizes gave %s, which it was taken for.", kbps,
-				axis_music_format_label(album->grabbed_as));
+		if (below_grab(album, files, audio, family, &is, &kbps)) {
+			g_autofree gchar *what = family == FAMILY_MP3 ? g_strdup_printf("MP3 at %d kbit/s on average", kbps) :
+				is == AXIS_MUSIC_FORMAT_FLAC || is == AXIS_MUSIC_FORMAT_ALAC ? g_strdup_printf("%s at 16 bits",
+				family_names[family]) : g_strdup(family_names[family]);
+
+			refuse(verdict, "Its files are %s; it was offered as %s, which it was taken for, and the format profile %s still "
+				"waits for a format that it prefers.", what, axis_music_format_label(album->grabbed_as),
+				album->profile != NULL ? album->profile : "of the album");
 			return;
 		}
 	}

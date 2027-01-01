@@ -335,8 +335,12 @@ axis_music_soulseek_used(
 	used->fetches = day_used || (half && (row_int(row, 0, 2) >= most / 2 || (!person && row_int(row, 0, 3) >= most / 4)));
 	if (used->fetches)
 		used->fetches_until_us = day_used ? midnight : source->half_until_us;
-	day_used = row_int(row, 0, 4) >= AXIS_MUSIC_SOULSEEK_DAY_LISTINGS;
-	used->listings = day_used || (half && row_int(row, 0, 5) >= AXIS_MUSIC_SOULSEEK_DAY_LISTINGS / 2);
+	used->listings_left = AXIS_MUSIC_SOULSEEK_DAY_LISTINGS - row_int(row, 0, 4);
+	day_used = used->listings_left <= 0;
+	if (half)
+		used->listings_left = MIN(used->listings_left, AXIS_MUSIC_SOULSEEK_DAY_LISTINGS / 2 - row_int(row, 0, 5));
+	used->listings_left = MAX(used->listings_left, 0);
+	used->listings = used->listings_left == 0;
 	if (used->listings)
 		used->listings_until_us = day_used ? midnight : source->half_until_us;
 	return TRUE;
@@ -392,7 +396,8 @@ axis_music_soulseek_kept_load(
 	*answered = FALSE;
 	*shut = NULL;
 	if (!axis_db_conn_exec(conn, "SELECT s.id, s.person, (SELECT count(*) FROM music_soulseek_strike k WHERE k.album_id ="
-	        " s.album_id AND NOT k.person AND k.at > " AT("$2") " - interval '365 days') FROM music_soulseek_search s"
+	        " s.album_id AND NOT k.person"
+	        " AND k.fault IN ('banned', 'limit', 'peer', 'folder') AND k.at > " AT("$2") " - interval '365 days') FROM music_soulseek_search s"
 	        " WHERE s.album_id = $1::bigint AND s.state = 'read' AND s.kept_until > " AT("$2") " ORDER BY s.id DESC LIMIT 1",
 	        2, params, &about, error))
 		return FALSE;
@@ -410,6 +415,11 @@ axis_music_soulseek_kept_load(
 	else if (source->seen != AXIS_MUSIC_SOULSEEK_LOGGED_IN)
 		*shut = g_strdup(source->seen == AXIS_MUSIC_SOULSEEK_LOGGED_OUT ? "slskd is not logged in to Soulseek" :
 			"slskd did not answer");
+	else if (source->fetch_failing_until_us > now)
+		*shut = g_strdup(g_strcmp0(source->fetch_fault, "setup") == 0 ?
+			"slskd is set up so that it cannot take Axis's downloads" : "slskd failed the last folders it was asked for");
+	else if (used.listings)
+		*shut = g_strdup(AXIS_MUSIC_SOULSEEK_NO_LISTINGS);
 	else if (used.fetches)
 		*shut = g_strdup("the folders that may be fetched from it for now were fetched");
 	else if (!person && row_int(about, 0, 2) >= AXIS_MUSIC_SOULSEEK_ALBUM_FETCHES)
@@ -420,7 +430,9 @@ axis_music_soulseek_kept_load(
 	        " coalesce(p.why, 'it rests'), (SELECT count(*) FROM music_soulseek_use u WHERE u.search_id = f.search_id"
 	        "  AND u.kind = 'listing' AND u.made),"
 	        " EXISTS (SELECT 1 FROM music_blocklist b WHERE b.album_id = s.album_id AND b.name_key = f.key"
-	        "  AND (b.expires_at IS NULL OR b.expires_at > now()))"
+	        "  AND (b.expires_at IS NULL OR b.expires_at > now())),"
+	        " (SELECT count(*) FROM music_soulseek_fetch x WHERE x.folder_key = f.key AND x.fault = 'slskd'"
+	        "  AND x.ended_at > " AT("$2") " - interval '24 hours')"
 	        " FROM music_soulseek_folder f JOIN music_soulseek_search s ON s.id = f.search_id"
 	        " LEFT JOIN music_soulseek_peer p ON p.username = f.username"
 	        " WHERE s.album_id = $1::bigint AND s.id = $3::bigint AND f.kept_until > " AT("$2") " ORDER BY f.id", 3, params,
@@ -447,14 +459,17 @@ axis_music_soulseek_kept_load(
 			one->why = g_strdup("its peer banned Axis");
 		} else if (row_bool(rows, i, n + 2)) {
 			one->why = g_strdup_printf("its peer is asked for nothing for now: %s", axis_db_result_get_text(rows, i, n + 3));
+		} else if (row_int(rows, i, n + 6) >= AXIS_MUSIC_SOULSEEK_SLSKD_FAILED) {
+			one->chosen_ok = TRUE;
+			one->why = g_strdup("slskd failed it twice within a day");
 		} else if (folder->queue_length >= AXIS_MUSIC_SOULSEEK_QUEUE_MOST) {
 			one->chosen_ok = TRUE;
 			one->why = g_strdup_printf("its peer has a queue of %" G_GINT64_FORMAT " files", folder->queue_length);
 		} else if (!folder->whole && row_int(rows, i, n + 4) >= AXIS_MUSIC_SOULSEEK_ANSWER_LISTINGS) {
 			one->why = g_strdup_printf("its answer lists only some of its songs, and %d folders of that answer were listed "
 				"already", AXIS_MUSIC_SOULSEEK_ANSWER_LISTINGS);
-		} else if (!folder->whole && used.listings) {
-			one->why = g_strdup("its answer lists only some of its songs, and the day's listings are used");
+		} else if (!folder->whole && used.listings_left < (gint64)folder->parts->len) {
+			one->why = g_strdup("its answer lists only some of its songs, and too few of the day's listings are left");
 		}
 		g_ptr_array_add(kept, one);
 	}

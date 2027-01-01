@@ -288,6 +288,57 @@ test_folder_discs_refused(void)
 	assert_refused(&album, seven->str, "discs");
 }
 
+/* A song whose name fails, beside the discs' folders, refuses them as any song
+ * there does. */
+static void
+test_folder_hostile_beside(void)
+{
+	g_autoptr(GString) files = g_string_new(NULL);
+	Album album;
+
+	album_init(&album);
+	add_songs(files, DIR "\\\\CD1", 0, 6, 1, "mp3", 7240000, NULL);
+	add_songs(files, DIR "\\\\CD2", 6, 12, 1, "mp3", 7240000, NULL);
+	add_file(files, DIR "\\\\bad\\u0001.mp3", 7240000, NULL);
+	assert_refused(&album, files->str, "beside");
+}
+
+/* "CD 10 Hits" is an album's own name when it is alone in its folder, and a disc
+ * beside another. */
+static void
+test_folder_titled_disc(void)
+{
+	static const gchar *const plain[] = { "CD 10", "CD 1 (Bonus)", "Disc 2 - Live" };
+	g_autoptr(GString) alone = g_string_new(NULL);
+	g_autoptr(GString) two = g_string_new(NULL);
+	g_autoptr(AxisMusicSoulseekFolder) album_folder = NULL;
+	g_autoptr(AxisMusicSoulseekFolder) discs = NULL;
+	Album album;
+	guint i;
+
+	album_init(&album);
+	add_songs(alone, "Music\\\\CD 10 Hits", 0, N_SONGS, 1, "mp3", 7240000, NULL);
+	album_folder = fitted(&album, alone->str);
+	g_assert_null(album_folder->code);
+	g_assert_cmpstr(album_folder->folder, ==, "Music\\CD 10 Hits");
+	g_assert_cmpuint(album_folder->parts->len, ==, 1);
+	g_assert_cmpint(((const AxisMusicSoulseekPart *)g_ptr_array_index(album_folder->parts, 0))->disc, ==, 0);
+	add_songs(two, DIR "\\\\CD 1 Lights", 0, 6, 1, "mp3", 7240000, NULL);
+	add_songs(two, DIR "\\\\CD 2 Shadows", 6, 12, 1, "mp3", 7240000, NULL);
+	discs = fitted(&album, two->str);
+	g_assert_null(discs->code);
+	g_assert_cmpuint(discs->parts->len, ==, 2);
+	for (i = 0; i < G_N_ELEMENTS(plain); i++) {
+		g_autoptr(GString) files = g_string_new(NULL);
+		g_autofree gchar *dir = g_strdup_printf("Music\\\\%s", plain[i]);
+		g_autoptr(GPtrArray) folders = NULL;
+
+		add_songs(files, dir, 0, N_SONGS, 1, "mp3", 7240000, NULL);
+		folders = folders_of(files->str);
+		g_assert_cmpstr(((const AxisMusicSoulseekFolder *)g_ptr_array_index(folders, 0))->folder, ==, "Music");
+	}
+}
+
 /* No part of a folder is fetched around a file that is not what it seems. */
 static void
 test_folder_refused(void)
@@ -998,6 +1049,8 @@ main(int argc, char **argv)
 	g_test_add_func("/music/soulseek-folder/key", test_folder_key);
 	g_test_add_func("/music/soulseek-folder/discs", test_folder_discs);
 	g_test_add_func("/music/soulseek-folder/discs-refused", test_folder_discs_refused);
+	g_test_add_func("/music/soulseek-folder/hostile-beside", test_folder_hostile_beside);
+	g_test_add_func("/music/soulseek-folder/titled-disc", test_folder_titled_disc);
 	g_test_add_func("/music/soulseek-folder/refused", test_folder_refused);
 	g_test_add_func("/music/soulseek-folder/hostile-elsewhere", test_folder_hostile_elsewhere);
 	g_test_add_func("/music/soulseek-folder/locked", test_folder_locked);

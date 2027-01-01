@@ -739,10 +739,12 @@ axis_acquire_adopt_sent(
 		axis_download_text_clean(release_name, AXIS_DOWNLOAD_NAME_MAX_CHARS) : NULL;
 	/* An owner whose claims are sent later looks here before each is sent,
 	 * and the download of an earlier grab of the same release is not this
-	 * one's. */
+	 * one's.  (Nor, of Soulseek's, is the record of an earlier try that its
+	 * client certainly did not take: AxisAcquireSending.hold.) */
 	g_autofree gchar *download_sql = axis_acquire_sql(self, self->info->sends_later != NULL ?
 		"SELECT id FROM download WHERE module = '%M' AND title_id = $1::bigint AND release_name = $2"
 		" AND created_at >= to_timestamp($3::bigint / 1000000.0) - interval '1 minute'"
+		" AND NOT (protocol = 'soulseek' AND state = 'failed' AND sent_at IS NULL)"
 		" AND NOT EXISTS (SELECT 1 FROM %G x WHERE x.download_id = download.id) ORDER BY id LIMIT 1" :
 		"SELECT id FROM download WHERE module = '%M'"
 		" AND title_id = $1::bigint AND release_name = $2"

@@ -501,10 +501,47 @@ settle_batch(
 	return not_taken(conn, parts, n, why, error);
 }
 
+/* Every check of a request again after the wait of @wait_ms before it, whether
+ * it is the next disc's or slskd was busy at the last: slskd is logged in, and
+ * the caller still wants it.  %FALSE, with what slskd has of the @n batches so
+ * far taken back: with BUSY when that is none, so that nothing was asked of
+ * anyone, else UNDONE. */
+static gboolean
+may_go_on(
+	AxisDownloadConn           *conn,
+	const AxisDownloadRelease  *release,
+	const AxisSlskdRefPart     *parts,
+	guint                       n,
+	guint                       wait_ms,
+	GError                    **error
+){
+	g_autoptr(AxisSlskdState) state = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *stop = NULL;
+	gint code = n == 0 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_UNDONE;
+
+	if (!axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, wait_ms), &local))
+		return not_taken(conn, parts, n, g_steal_pointer(&local), error);
+	if (!read_state(conn, &state, &local)) {
+		if (n == 0 && !g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED))
+			return fail(error, code, "slskd was busy, and then did not say whether it is logged in to Soulseek");
+		return not_taken(conn, parts, n, g_steal_pointer(&local), error);
+	}
+	if (!state->logged_in)
+		return not_taken(conn, parts, n, g_error_new_literal(AXIS_DOWNLOAD_ERROR, code, n == 0 ?
+			"slskd was busy, and then not logged in to Soulseek" :
+			"slskd lost its login to Soulseek before it had every disc"), error);
+	if (release->go_on != NULL && !release->go_on(release->go_on_data, &stop))
+		return not_taken(conn, parts, n, g_error_new(AXIS_DOWNLOAD_ERROR, code, "it was ended before slskd had %s: %s",
+			n == 0 ? "it" : "every disc", stop != NULL ? stop : "it is not wanted now"), error);
+	return TRUE;
+}
+
 /* One batch, the last of @n, is sent; %TRUE once slskd has every file of it. */
 static gboolean
 send_batch(
 	AxisDownloadConn            *conn,
+	const AxisDownloadRelease   *release,
 	const AxisSlskdDescription  *description,
 	const AxisSlskdRefPart      *parts,
 	guint                        n,
@@ -571,11 +608,13 @@ send_batch(
 			return not_taken(conn, parts, n - 1, why, error);
 		case 429:
 			if (busy++ < AXIS_SLSKD_BUSY_TRIES) {
-				if (axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, AXIS_SLSKD_BUSY_WAIT_MS), &why))
+				if (may_go_on(conn, release, parts, n - 1, AXIS_SLSKD_BUSY_WAIT_MS, error))
 					continue;
-				return not_taken(conn, parts, n - 1, why, error);
+				return FALSE;
 			}
-			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY, "slskd is busy with other requests");
+			/* (With an earlier disc taken back it is not as if nothing was asked.) */
+			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, n == 1 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_UNDONE,
+				"slskd is busy with other requests");
 			return not_taken(conn, parts, n - 1, why, error);
 		default:
 			/* 409 (an earlier try made it), 500, no answer, or anything else. */
@@ -612,23 +651,10 @@ slskd_add(
 		return FALSE;
 
 	for (i = 0; i < n; i++) {
-		if (i > 0) {
-			g_autoptr(AxisSlskdState) state = NULL;
-			g_autofree gchar *stop = NULL;
-			GError *why = NULL;
-
-			/* One disc's folder reaches the peer at a time. */
-			if (!axis_download_conn_pause(conn, axis_download_conn_wait_ms(conn, AXIS_SLSKD_BATCH_GAP_MS), &why) ||
-			    !read_state(conn, &state, &why))
-				return not_taken(conn, parts, i, why, error);
-			if (!state->logged_in)
-				return not_taken(conn, parts, i, g_error_new_literal(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE,
-					"slskd lost its login to Soulseek before it had every disc"), error);
-			if (release->go_on != NULL && !release->go_on(release->go_on_data, &stop))
-				return not_taken(conn, parts, i, g_error_new(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE,
-					"it was ended before slskd had every disc: %s", stop != NULL ? stop : "it is not wanted now"), error);
-		}
-		if (!send_batch(conn, description, parts, i + 1, category, error))
+		/* One disc's folder reaches the peer at a time. */
+		if (i > 0 && !may_go_on(conn, release, parts, i, AXIS_SLSKD_BATCH_GAP_MS, error))
+			return FALSE;
+		if (!send_batch(conn, release, description, parts, i + 1, category, error))
 			return FALSE;
 	}
 	*client_ref = g_steal_pointer(&ref);

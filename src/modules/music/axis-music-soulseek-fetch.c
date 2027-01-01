@@ -35,7 +35,8 @@
 /* Between two requests to the network. */
 #define GAP_S             30
 #define GAP_MS            (GAP_S * 1000)
-/* slskd is at something else: asked again after this. */
+/* What slskd was not ready for is asked again after this, and a folder that it
+ * was too busy to take after AXIS_MUSIC_SOULSEEK_BUSY_S. */
 #define BUSY_S            60
 /* The limits of a fetch at slskd. */
 #define STALL_S           (10 * 60)
@@ -213,6 +214,8 @@ when_text(gint64 us)
  * @unreached: the peer could not be reached: nothing is held against it, and it
  *   is not asked for an hour
  * @cancelled: (nullable): the transfers that Axis cancels for it, by their ids
+ * @came: it was fetched: slskd works
+ * @unused: it takes nothing of the day's fetches, as all that slskd failed
  */
 typedef struct
 {
@@ -222,6 +225,8 @@ typedef struct
 	gboolean     week;
 	gboolean     unreached;
 	GString     *cancelled;
+	gboolean     came;
+	gboolean     unused;
 } Verdict;
 
 static void
@@ -302,7 +307,8 @@ retry_s(AxisMusic *self)
 	return axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_RETRY, 7) * 24 * 60 * 60;
 }
 
-/* Once: the strike, what it does to the peer, and the fetch's end. */
+/* Once: the strike, what it does to the peer or to the source, and the fetch's
+ * end. */
 static gboolean
 conclude_change(
 	AxisMusic          *self,
@@ -322,7 +328,7 @@ conclude_change(
 	g_autofree gchar *album = f->album_id != 0 ? int_text(f->album_id) : NULL;
 	g_autofree gchar *list = v->cancelled != NULL ? g_strdup_printf("[%s]", v->cancelled->str) : NULL;
 	g_autofree gchar *cut = NULL;
-	const gchar *params[6] = { id, NULL, NULL, NULL, NULL, NULL };
+	const gchar *params[6] = { id, NULL, NULL, NULL, NULL, v->fault };
 	gint64 until = 0;
 
 	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_soulseek_fetch WHERE id = $1::bigint AND ended_at IS NULL FOR UPDATE", 1,
@@ -332,7 +338,16 @@ conclude_change(
 		return TRUE;
 	if (v->words != NULL)
 		g_string_append_printf(text, ", in the words \"%s\"", v->words);
-	if (v->fault != NULL) {
+	/* (What slskd itself failed is counted for the source, and held against no
+	 * album, folder or peer.) */
+	if (is(v->fault, "slskd"))
+		axis_music_soulseek_fetch_failed(source, FALSE, now);
+	else if (v->came || (v->fault != NULL && !is(v->fault, "no_one")))
+		axis_music_soulseek_fetch_went(source);
+	if ((v->unused || is(v->fault, "slskd")) && !axis_db_conn_exec(conn, "UPDATE music_soulseek_use SET made = false"
+	        " WHERE id = (SELECT x.use_id FROM music_soulseek_fetch x WHERE x.id = $1::bigint)", 1, params, NULL, error))
+		return FALSE;
+	if (v->fault != NULL && !is(v->fault, "slskd")) {
 		const gchar *strike[6] = { album, f->key, f->user, f->person ? "true" : "false", v->fault, at };
 
 		if (!axis_db_conn_exec(conn, "INSERT INTO music_soulseek_strike (album_id, folder_key, username, person, fault, at)"
@@ -378,7 +393,7 @@ conclude_change(
 	return axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET ended_at = " AT("$2") ", problem = $3, waits = NULL,"
 		" next_at = NULL, state = CASE WHEN sent_at IS NULL THEN 'dropped' ELSE 'sent' END,"
 		" cancelled_at = CASE WHEN $4::text IS NOT NULL THEN " AT("$2") " END, cancel_why = $4,"
-		" cancelled = coalesce($5::jsonb, '[]') WHERE id = $1::bigint", 5, params, NULL, error);
+		" cancelled = coalesce($5::jsonb, '[]'), fault = $6 WHERE id = $1::bigint", 6, params, NULL, error);
 }
 
 static gboolean
@@ -419,8 +434,8 @@ consequence(
 	if (!axis_db_pool_exec(self->pool, "SELECT k.fault, x.problem, " US("x.ended_at") ","
 	        " (SELECT count(*) FROM music_soulseek_strike o WHERE o.folder_key = x.folder_key AND o.fault = 'peer'"
 	        "  AND o.at <= x.ended_at AND o.at > x.ended_at - interval '365 days'),"
-	        " (SELECT count(*) FROM music_soulseek_strike o WHERE o.folder_key = x.folder_key AND o.fault IN ('slskd',"
-	        "  'no_one') AND o.at <= x.ended_at AND o.at > x.ended_at - interval '" COUNTED_DAYS "'), " US("p.rests_until")
+	        " (SELECT count(*) FROM music_soulseek_strike o WHERE o.folder_key = x.folder_key AND o.fault ="
+	        "  'no_one' AND o.at <= x.ended_at AND o.at > x.ended_at - interval '" COUNTED_DAYS "'), " US("p.rests_until")
 	        " FROM music_soulseek_fetch x LEFT JOIN music_soulseek_strike k ON k.folder_key = x.folder_key"
 	        "  AND k.at = x.ended_at LEFT JOIN music_soulseek_peer p ON p.username = x.username"
 	        " WHERE x.id = $1::bigint AND x.ended_at IS NOT NULL ORDER BY k.id DESC LIMIT 1", 1, params, &row, error))
@@ -493,7 +508,7 @@ drop(
 	const gchar  *why,
 	GError      **error
 ){
-	Verdict v = { NULL, g_strdup(why), NULL, FALSE, FALSE, NULL };
+	Verdict v = { NULL, g_strdup(why), NULL, FALSE, FALSE, NULL, FALSE, FALSE };
 	AxisAcquireFailure failure;
 	g_autofree gchar *text = g_strdup_printf("It was not fetched from Soulseek: %s.", why);
 	gboolean handled = FALSE;
@@ -682,7 +697,7 @@ axis_music_soulseek_own_failure(
 	AxisMusic *self = data;
 	g_autoptr(Fetch) f = NULL;
 	g_autoptr(GError) local = NULL;
-	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL };
+	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL, FALSE, FALSE };
 	gint64 now = 0;
 
 	/* (Removed by a person on Axis's Downloads page: what follows is the same
@@ -868,7 +883,7 @@ settle(
 	const Fetch  *f,
 	GError      **error
 ){
-	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL };
+	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL, FALSE, FALSE };
 	gboolean queued = FALSE;
 
 	if (f->grab_id == 0) {
@@ -881,6 +896,7 @@ settle(
 	/* (Done once for a grab: a crash came between the two.) */
 	if (is(f->close_reason, "not_sent") && !axis_acquire_retry_after(self->acquire, f->album_id, f->grab_id, &queued, error))
 		return FALSE;
+	v.came = is(f->close_reason, "imported");
 	if (is(f->close_reason, "not_imported") || is(f->close_reason, "fake")) {
 		v.fault = "folder";
 		v.what = g_strdup("its files were not the album's");
@@ -891,7 +907,9 @@ settle(
 }
 
 /* The downloads of albums that were removed: nobody waits for them, and their
- * transfers and folders go.  (A grab goes with its album, so that the follow-up
+ * transfers and folders go, those of one that was done too: an
+ * import of it that has no album either is dismissed first, and one that runs or
+ * that a person gave another album keeps it.  (A grab goes with its album, so that the follow-up
  * knows nothing of them.) */
 static gboolean
 remove_orphans(
@@ -901,9 +919,12 @@ remove_orphans(
 	g_autoptr(AxisDbResult) rows = NULL;
 	guint i;
 
-	if (!axis_db_pool_exec(self->pool, "SELECT d.id FROM download d JOIN download_client c ON c.id = d.client_id"
+	if (!axis_db_pool_exec(self->pool, "SELECT d.id, coalesce((SELECT max(i.id) FROM import i WHERE i.download_id = d.id AND"
+	        "  i.state IN ('waiting', 'blocked')), 0) FROM download d JOIN download_client c ON c.id = d.client_id"
 	        " WHERE d.protocol = 'soulseek' AND d.module = '" AXIS_MUSIC_MODULE_ID "' AND c.enabled AND d.client_ref IS NOT"
-	        " NULL AND d.sent_at IS NOT NULL AND d.state IN ('queued', 'downloading', 'paused')"
+	        " NULL AND d.sent_at IS NOT NULL AND (d.state IN ('queued', 'downloading', 'paused')"
+	        "  OR (d.state = 'completed' AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = d.id AND (i.state IN"
+	        "   ('running', 'imported') OR (i.state IN ('waiting', 'blocked') AND i.owner_id IS NOT NULL)))))"
 	        " AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.download_id = d.id)"
 	        /* (One that its grab has not been told of yet is not one.) */
 	        " AND NOT EXISTS (SELECT 1 FROM music_soulseek_fetch x WHERE x.state = 'sending' AND x.ended_at IS NULL)"
@@ -911,7 +932,18 @@ remove_orphans(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(GError) local = NULL;
+		gint64 import_id = row_int(rows, i, 1);
 
+		if (import_id != 0 && (self->import == NULL || !axis_import_act(self->import, import_id, AXIS_IMPORT_ACT_DISMISS, -1,
+		        0, "Axis", NULL, &local))) {
+			if (local != NULL && local->domain == AXIS_DB_ERROR) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
+			g_message("music: the import of a removed album's download is not dismissed yet: %s", local != NULL ?
+				local->message : "imports do not run here");
+			continue;
+		}
 		if (!axis_downloads_remove(self->downloads, row_int(rows, i, 0), TRUE, &local) && passes(local)) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
@@ -996,7 +1028,7 @@ hold_to_limits(
 ){
 	g_autoptr(GPtrArray) batches = NULL;
 	g_autoptr(GError) local = NULL;
-	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL };
+	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL, FALSE, FALSE };
 	gint64 queue_s = axis_music_soulseek_limit(self, AXIS_MUSIC_SETTING_SOULSEEK_QUEUE, 120) * 60;
 	Progress p;
 	gint64 since = 0;
@@ -1070,7 +1102,8 @@ waits_for_nothing(
 	if (!axis_music_soulseek_used(self, conn, source, f->person, now, &used, error) ||
 	    !axis_db_conn_exec(conn, "SELECT f.id IS NOT NULL, f.refused, coalesce(f.whole, false),"
 	        " (SELECT count(*) FROM music_soulseek_use u WHERE u.search_id = f.search_id AND u.kind = 'listing' AND u.made),"
-	        " coalesce(" AXIS_MUSIC_SOULSEEK_BANNED ", false), coalesce(p.rests_until > " AT("$2") ", false), p.why"
+	        " coalesce(" AXIS_MUSIC_SOULSEEK_BANNED ", false), coalesce(p.rests_until > " AT("$2") ", false), p.why,"
+	        " greatest(jsonb_array_length(coalesce(f.discs, '[]')), 1)"
 	        " FROM (SELECT 1) one LEFT JOIN music_soulseek_folder f ON f.id = $1::bigint"
 	        " LEFT JOIN music_soulseek_peer p ON p.username = $3", 3, params, &row, error))
 		return FALSE;
@@ -1086,8 +1119,10 @@ waits_for_nothing(
 	else if (!whole && row_int(row, 0, 3) >= AXIS_MUSIC_SOULSEEK_ANSWER_LISTINGS)
 		*why = g_strdup_printf("some of its songs were not in the answer, and %d folders of that answer were listed already",
 			AXIS_MUSIC_SOULSEEK_ANSWER_LISTINGS);
-	else if (!whole && used.listings)
-		*why = g_strdup("some of its songs were not in the answer, and the day's listings are used");
+	else if (used.listings)
+		*why = g_strdup(AXIS_MUSIC_SOULSEEK_NO_LISTINGS);
+	else if (!whole && used.listings_left < row_int(row, 0, 7))
+		*why = g_strdup("some of its songs were not in the answer, and too few of the day's listings are left");
 	else if (used.fetches)
 		*why = g_strdup("the folders that may be fetched from Soulseek for now were fetched");
 	return TRUE;
@@ -1107,6 +1142,10 @@ waits_text(const gchar *waits)
 		return "another folder of the same person was fetched meanwhile";
 	if (is(waits, "busy"))
 		return "slskd was busy with other requests";
+	if (is(waits, "setup"))
+		return "slskd was set up so that it could not take it";
+	if (is(waits, "failing"))
+		return "slskd failed the folders before it";
 	return "its turn did not come";
 }
 
@@ -1161,6 +1200,7 @@ drop_queued(
  * @fetch: (nullable): that one
  * @client_id: the slskd it is asked of
  * @use_id: its row of the budget
+ * @before_us: the source's last request before the one that is made now
  * @next_us: when the next could be, 0 for no such time
  */
 typedef struct
@@ -1170,6 +1210,7 @@ typedef struct
 	Fetch     *fetch;
 	gint64     client_id;
 	gint64     use_id;
+	gint64     before_us;
 	gint64     next_us;
 } Take;
 
@@ -1189,6 +1230,10 @@ not_now(
 	if (source->quiet_until_us > now) {
 		*until = source->quiet_until_us;
 		return "quiet";
+	}
+	if (source->fetch_failing_until_us > now) {
+		*until = source->fetch_failing_until_us;
+		return is(source->fetch_fault, "setup") ? "setup" : "failing";
 	}
 	/* (Further ahead than the gap is long: the clock was set back.) */
 	gap = MIN(gap, now + (gint64)GAP_S * SECOND);
@@ -1241,7 +1286,7 @@ take_change(
 			return FALSE;
 		if (axis_db_result_get_n_rows(row) == 0 || !row_bool(row, 0, 0))
 			continue;
-		if (waits == NULL && f->next_us > now && f->next_us <= now + (gint64)BUSY_S * SECOND) {
+		if (waits == NULL && f->next_us > now && f->next_us <= now + (gint64)AXIS_MUSIC_SOULSEEK_BUSY_S * SECOND) {
 			waits = "busy";
 			take->next_us = take->next_us == 0 ? f->next_us : MIN(take->next_us, f->next_us);
 		}
@@ -1274,10 +1319,12 @@ take_change(
 		    (!row_bool(row, 0, 1) && !axis_db_conn_exec(conn, "INSERT INTO music_soulseek_use (kind, album_id, search_id,"
 		        " person, at) VALUES ('listing', (SELECT a.id FROM music_album a WHERE a.id = $1::bigint), $2::bigint,"
 		        " $3::boolean, " AT("$4") ")", 4, use, NULL, error)) ||
-		    !axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET state = 'sending', waits = NULL, next_at = NULL"
-		        " WHERE id = $1::bigint", 1, params, NULL, error))
+		    (params[1] = axis_db_result_get_text(used, 0, 0)) == NULL ||
+		    !axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET state = 'sending', waits = NULL, next_at = NULL,"
+		        " use_id = $2::bigint WHERE id = $1::bigint", 2, params, NULL, error))
 			return FALSE;
 		take->use_id = row_int(used, 0, 0);
+		take->before_us = source->last_request_us;
 		source->last_request_us = source->unsettled_us = now;
 		return TRUE;
 	}
@@ -1304,69 +1351,196 @@ request_change(
 
 typedef struct
 {
-	AxisMusic   *self;
-	const Fetch *fetch;
-	gboolean     ended;	/* asked to go on, it was not to */
+	AxisMusic  *self;
+	const Take *take;
+	gboolean    ended;	/* asked to go on, it was not to */
+	gchar      *why;	/* and why */
+	gint64      before_us;	/* the source's last request before the one that it was asked for */
 } GoOn;
 
-/* Asked before each request but the first: a person's switch, a stop and the
- * end of the grab come in between. */
+static void
+go_on_clear(GoOn *go)
+{
+	g_free(go->why);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(GoOn, go_on_clear)
+
+/* The switch, the account, a stop, the client and the grab, and the mark of the
+ * request that goes out when all of them let it. */
+static gboolean
+go_on_change(
+	AxisMusic          *self,
+	AxisDbConn         *conn,
+	AxisMusicSoulseek  *source,
+	gint64              now,
+	gpointer            data,
+	GError            **error
+){
+	GoOn *go = data;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *grab = int_text(go->take->fetch->grab_id);
+	const gchar *params[1] = { grab };
+	const gchar *why = axis_music_soulseek_closed(source, now);
+
+	(void)self;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_grab WHERE id = $1::bigint AND closed_at IS NULL", 1, params, &row,
+	        error))
+		return FALSE;
+	if (why == NULL && source->client_id != go->take->client_id)
+		why = "another slskd was chosen meanwhile";
+	if (why == NULL && axis_db_result_get_n_rows(row) == 0)
+		why = "its grab was closed";
+	if (why != NULL) {
+		go->why = g_strdup(why);
+		return TRUE;
+	}
+	go->before_us = source->last_request_us;
+	source->last_request_us = source->unsettled_us = now;
+	return TRUE;
+}
+
+/* Asked before each request but the first, also before one that slskd was too
+ * busy for is made again: a person's switch, a stop and the end of the grab
+ * come in between.  (The login is its caller's check.) */
 static gboolean
 go_on(
 	gpointer   data,
 	gchar    **why
 ){
 	GoOn *go = data;
-	g_autoptr(AxisMusicSoulseek) source = NULL;
-	g_autoptr(AxisDbResult) row = NULL;
+	const Fetch *f = go->take->fetch;
+	const gchar *needed = NULL;
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *grab = int_text(go->fetch->grab_id);
-	const gchar *params[1] = { grab };
-	const gchar *closed;
-	gint64 now = 0;
 
-	*why = NULL;
-	if (!axis_music_soulseek_get(go->self, &source, &error) || !axis_music_soulseek_now(go->self, NULL, &now, &error) ||
-	    !axis_db_pool_exec(go->self->pool, "SELECT 1 FROM music_grab WHERE id = $1::bigint AND closed_at IS NULL", 1, params,
-	        &row, &error) || !axis_music_soulseek_change(go->self, request_change, NULL, &error)) {
-		*why = g_strdup(error->message);
-	} else {
-		closed = axis_music_soulseek_closed(source, now);
-		if (closed != NULL)
-			*why = g_strdup(closed);
-		else if (axis_db_result_get_n_rows(row) == 0)
-			*why = g_strdup("its grab was closed");
-	}
-	go->ended = *why != NULL;
-	return *why == NULL;
+	g_clear_pointer(&go->why, g_free);
+	if (!axis_music_still_needed_for(go->self, f->album_id, f->grab_id, f->manual, &needed, &error))
+		go->why = g_strdup(error->message);
+	else if (needed != NULL)
+		go->why = g_strdup(needed);
+	else if (!axis_music_soulseek_change(go->self, go_on_change, go, &error))
+		go->why = g_strdup(error->message);
+	go->ended = go->why != NULL;
+	*why = g_strdup(go->why);
+	return !go->ended;
 }
 
-/* The fetch waits again, for @waits; no folder was asked for, and it is counted
- * when it is.  @unlisted: neither was its listing. */
+/**
+ * Again:
+ * @waits: what the fetch waits for, a word, and @seconds how long at least
+ * @unlisted: the listing that was counted with it was not made either
+ * @unasked: nothing was asked of the network since @take->before_us
+ * @setup: slskd is set up so that it can take none
+ */
+typedef struct
+{
+	const Take  *take;
+	const gchar *waits;
+	gint64       seconds;
+	gboolean     unlisted;
+	gboolean     unasked;
+	gboolean     setup;
+} Again;
+
+/* The fetch waits again; no folder was asked for, and it is counted when it
+ * is. */
+static gboolean
+again_change(
+	AxisMusic          *self,
+	AxisDbConn         *conn,
+	AxisMusicSoulseek  *source,
+	gint64              now,
+	gpointer            data,
+	GError            **error
+){
+	const Again *again = data;
+	g_autofree gchar *id = int_text(again->take->fetch->id);
+	g_autofree gchar *use = int_text(again->take->use_id);
+	g_autofree gchar *next = int_text(now + again->seconds * SECOND);
+	const gchar *uses[2] = { use, again->unlisted ? "true" : "false" };
+	const gchar *params[3] = { id, again->waits, next };
+
+	(void)self;
+	if (again->unasked) {
+		/* (As if it had not been its turn: no wait counts from it, and no loss of
+		 * the login is laid to it.) */
+		source->last_request_us = again->take->before_us;
+		source->unsettled_us = 0;
+	}
+	if (again->setup)
+		axis_music_soulseek_fetch_failed(source, TRUE, now);
+	return axis_db_conn_exec(conn, "UPDATE music_soulseek_use l SET made = false FROM music_soulseek_use u"
+		" WHERE u.id = $1::bigint AND (l.id = u.id OR ($2::boolean AND l.kind = 'listing' AND l.at = u.at"
+		"  AND l.search_id = u.search_id))", 2, uses, NULL, error) &&
+		(again->waits == NULL || axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET state = 'queued', waits = $2,"
+		" next_at = " AT("$3") " WHERE id = $1::bigint AND ended_at IS NULL", 3, params, NULL, error));
+}
+
 static gboolean
 wait_again(
 	AxisMusic    *self,
-	const Fetch  *f,
-	gint64        use_id,
+	const Take   *take,
 	const gchar  *waits,
-	gboolean      unlisted,
 	GError      **error
 ){
-	g_autofree gchar *id = int_text(f->id);
-	g_autofree gchar *use = int_text(use_id);
-	g_autofree gchar *next = NULL;
-	const gchar *uses[2] = { use, unlisted ? "true" : "false" };
-	const gchar *params[3] = { id, waits, NULL };
+	Again again = { take, waits, BUSY_S, FALSE, FALSE, FALSE };
+
+	return axis_music_soulseek_change(self, again_change, &again, error);
+}
+
+/* slskd was busy and nothing of it was asked of anyone, and then it was not to
+ * go on, for @why. */
+static gboolean
+drop_unasked(
+	AxisMusic    *self,
+	const Take   *take,
+	const gchar  *why,
+	GError      **error
+){
+	Again again = { take, NULL, 0, FALSE, TRUE, FALSE };
+
+	return axis_music_soulseek_change(self, again_change, &again, error) && drop(self, take->fetch, why, error);
+}
+
+/* One more disc's folder is listed: one of the day's listings, and not one
+ * folder more of its answer. */
+static gboolean
+count_listing(
+	AxisMusic   *self,
+	const Take  *take,
+	gint64      *use_id,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *use = int_text(take->use_id);
+	g_autofree gchar *at = NULL;
+	const gchar *params[2] = { use, NULL };
 	gint64 now = 0;
 
+	*use_id = 0;
 	if (!axis_music_soulseek_now(self, NULL, &now, error))
 		return FALSE;
-	params[2] = next = int_text(now + (gint64)BUSY_S * SECOND);
-	return axis_db_pool_exec(self->pool, "UPDATE music_soulseek_use l SET made = false FROM music_soulseek_use u"
-		" WHERE u.id = $1::bigint AND (l.id = u.id OR ($2::boolean AND l.kind = 'listing' AND l.at = u.at"
-		"  AND l.search_id = u.search_id))", 2, uses, NULL, error) &&
-		axis_db_pool_exec(self->pool, "UPDATE music_soulseek_fetch SET state = 'queued', waits = $2, next_at = " AT("$3")
-		" WHERE id = $1::bigint AND ended_at IS NULL", 3, params, NULL, error);
+	params[1] = at = int_text(now);
+	if (!axis_db_pool_exec(self->pool, "INSERT INTO music_soulseek_use (kind, album_id, person, at) SELECT 'listing',"
+	        " u.album_id, u.person, " AT("$2") " FROM music_soulseek_use u WHERE u.id = $1::bigint RETURNING id", 2, params,
+	        &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0)
+		*use_id = row_int(row, 0, 0);
+	return TRUE;
+}
+
+static gboolean
+uncount(
+	AxisMusic  *self,
+	gint64      use_id,
+	GError    **error
+){
+	g_autofree gchar *use = int_text(use_id);
+	const gchar *params[1] = { use };
+
+	return axis_db_pool_exec(self->pool, "UPDATE music_soulseek_use SET made = false WHERE id = $1::bigint", 1, params, NULL,
+		error);
 }
 
 /* The peer was asked for, and not reached: one of the day's listings, and none
@@ -1462,7 +1636,7 @@ step_over(gboolean ok)
 static Step
 list_folder(
 	AxisMusic                       *self,
-	const Take                      *take,
+	Take                            *take,
 	const AxisMusicSoulseekAlbum    *album,
 	AxisMusicSoulseekFolder        **folder,
 	GCancellable                    *cancellable,
@@ -1472,7 +1646,7 @@ list_folder(
 	g_autoptr(GPtrArray) listings = g_ptr_array_new_with_free_func((GDestroyNotify)axis_slskd_listing_free);
 	g_autoptr(AxisMusicSoulseekFolder) listed = NULL;
 	g_autofree gchar *format = NULL;
-	GoOn go = { self, f, FALSE };
+	g_auto(GoOn) go = { self, take, FALSE, NULL, 0 };
 	guint i;
 
 	for (i = 0; i < (*folder)->parts->len; i++) {
@@ -1482,6 +1656,7 @@ list_folder(
 		g_autofree gchar *why = NULL;
 		const gchar *waits = NULL;
 		AxisSlskdAnswer answer = AXIS_SLSKD_ANSWER_ABSENT;
+		gint64 use_id = 0;
 		guint k;
 
 		if (i > 0) {
@@ -1489,9 +1664,12 @@ list_folder(
 			    !logged_in_now(self, take->client_id, cancellable, &waits, error))
 				return STEP_FAILED;
 			if (waits != NULL)
-				return step_over(wait_again(self, f, take->use_id, waits, FALSE, error));
+				return step_over(wait_again(self, take, waits, error));
 			if (!go_on(&go, &why))
 				return step_over(drop(self, f, why, error));
+			take->before_us = go.before_us;
+			if (!count_listing(self, take, &use_id, error))
+				return STEP_FAILED;
 		}
 		if (!axis_slskd_folder_list(self->downloads, take->client_id, cancellable, f->user, part->folder, &answer,
 		        &answer_folders, &local)) {
@@ -1501,31 +1679,36 @@ list_folder(
 			}
 			if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREADABLE))
 				return step_over(refuse_folder(self, f, "it could not be read, or has too many files", error));
-			return step_over(wait_again(self, f, take->use_id, "no_answer", FALSE, error));
+			return step_over(wait_again(self, take, "no_answer", error));
 		}
 		switch (answer) {
 		case AXIS_SLSKD_ANSWER_OK:
 			break;
-		case AXIS_SLSKD_ANSWER_BUSY:
-			return step_over(wait_again(self, f, take->use_id, "busy", i == 0, error));
+		case AXIS_SLSKD_ANSWER_BUSY: {
+			Again again = { take, "busy", BUSY_S, i == 0, TRUE, FALSE };
+
+			return step_over((use_id == 0 || uncount(self, use_id, error)) &&
+				axis_music_soulseek_change(self, again_change, &again, error));
+		}
 		case AXIS_SLSKD_ANSWER_REFUSED:
 			g_warning("music: slskd refused Axis's request for the list of a folder on Soulseek (400)");
 			return step_over(refuse_folder(self, f, "slskd refused Axis's request for it", error));
 		default: {
-			g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL };
+			g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL, FALSE, FALSE };
 
 			/* No answer at all: the peer's, unless it is slskd that is gone. */
 			if (answer == AXIS_SLSKD_ANSWER_NOT_REACHED) {
 				if (!logged_in_now(self, take->client_id, cancellable, &waits, error))
 					return STEP_FAILED;
 				if (waits != NULL)
-					return step_over(wait_again(self, f, take->use_id, waits, FALSE, error));
+					return step_over(wait_again(self, take, waits, error));
 			}
 			v.what = g_strdup_printf("%s could not be reached", f->user);
 			v.unreached = TRUE;
 			/* (The peer's hour first: the search that follows must not take it
 			 * again.) */
-			return step_over(count_unreached(self, take->use_id, TRUE, error) && conclude(self, f, &v, error) &&
+			return step_over((i == 0 ? count_unreached(self, take->use_id, TRUE, error) :
+				uncount(self, take->use_id, error)) && conclude(self, f, &v, error) &&
 				drop(self, f, v.what, error));
 		}
 		}
@@ -1560,8 +1743,9 @@ list_folder(
 static gboolean
 send(
 	AxisMusic                      *self,
-	const Take                     *take,
+	Take                           *take,
 	const AxisMusicSoulseekFolder  *folder,
+	GCancellable                   *cancellable,
 	GError                        **error
 ){
 	const Fetch *f = take->fetch;
@@ -1569,8 +1753,8 @@ send(
 	g_autoptr(GBytes) description = axis_music_soulseek_folder_description(folder, NULL);
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *text = NULL;
-	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL };
-	GoOn go = { self, f, FALSE };
+	g_auto(Verdict) v = { NULL, NULL, NULL, FALSE, FALSE, NULL, FALSE, FALSE };
+	g_auto(GoOn) go = { self, take, FALSE, NULL, 0 };
 	AxisAcquireSending sending;
 	AxisAcquireTarget target;
 	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
@@ -1583,9 +1767,29 @@ send(
 	sending.client_id = take->client_id;
 	sending.go_on = go_on;
 	sending.go_on_data = &go;
+	sending.hold = TRUE;
 	owner_of(f, &target);
-	if (!axis_acquire_send_claimed(self->acquire, &target, f->grab_id, &sending, &result, &problem, error) ||
-	    !axis_music_soulseek_change(self, request_change, NULL, error))
+	if (!axis_acquire_send_claimed(self->acquire, &target, f->grab_id, &sending, &result, &problem, error))
+		return FALSE;
+	/* slskd did not take it, for nothing that is the folder's: it waits. */
+	if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY && go.ended)
+		return drop_unasked(self, take, go.why, error);
+	if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY || sending.failed == AXIS_DOWNLOAD_ERROR_SETUP ||
+	    sending.failed == AXIS_DOWNLOAD_ERROR_AUTH) {
+		Again again = { take, "setup", 0, FALSE, TRUE, TRUE };
+
+		if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY) {
+			again.setup = FALSE;
+			if (!logged_in_now(self, take->client_id, cancellable, &again.waits, error))
+				return FALSE;
+			again.seconds = again.waits != NULL ? BUSY_S : AXIS_MUSIC_SOULSEEK_BUSY_S;
+			if (again.waits == NULL)
+				again.waits = "busy";
+		}
+		return axis_music_soulseek_change(self, again_change, &again, error);
+	}
+	/* (What it was not to go on with was no request.) */
+	if (!go.ended && !axis_music_soulseek_change(self, request_change, NULL, error))
 		return FALSE;
 	if (result == AXIS_ACQUIRE_GRAB_SENT)
 		return set_state(self, f, "sent", error);
@@ -1604,6 +1808,10 @@ send(
 		v.fault = "no_one";
 		break;
 	case AXIS_DOWNLOAD_ERROR_NO_CLIENT:
+	/* (A request that slskd refuses as such is Axis's own, and slskd works.) */
+	case AXIS_DOWNLOAD_ERROR_REFUSED:
+	case AXIS_DOWNLOAD_ERROR_INVALID:
+		v.unused = TRUE;
 		break;
 	default:
 		/* (Ended by Axis itself, it is no one's.) */
@@ -1624,7 +1832,7 @@ send(
 static gboolean
 make(
 	AxisMusic     *self,
-	const Take    *take,
+	Take          *take,
 	GCancellable  *cancellable,
 	GError       **error
 ){
@@ -1647,7 +1855,7 @@ make(
 	if (!folder->whole) {
 		g_autofree gchar *why = NULL;
 		const gchar *waits = NULL;
-		GoOn go = { self, f, FALSE };
+		g_auto(GoOn) go = { self, take, FALSE, NULL, 0 };
 
 		switch (list_folder(self, take, album, &folder, cancellable, error)) {
 		case STEP_FAILED:
@@ -1662,11 +1870,12 @@ make(
 		    !logged_in_now(self, take->client_id, cancellable, &waits, error))
 			return FALSE;
 		if (waits != NULL)
-			return wait_again(self, f, take->use_id, waits, FALSE, error);
+			return wait_again(self, take, waits, error);
 		if (!go_on(&go, &why))
 			return drop(self, f, why, error);
+		take->before_us = go.before_us;
 	}
-	return send(self, take, folder, error);
+	return send(self, take, folder, cancellable, error);
 }
 
 /* ── The part of a turn ─────────────────────────────────────────── */

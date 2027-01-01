@@ -711,6 +711,14 @@ send_release(
 		g_propagate_error(error, g_steal_pointer(&failure));
 		return FALSE;
 	}
+	if (g->later != NULL && g->later->hold &&
+	    (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH))) {
+		*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+		*problem = sentence("", failure->message);
+		return TRUE;
+	}
 	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NO_CLIENT)) {
 		*result = AXIS_ACQUIRE_GRAB_NO_CLIENT;
 		*problem = sentence("no download client takes it: ", failure->message);

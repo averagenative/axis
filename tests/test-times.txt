@@ -236,7 +236,7 @@ test-music-import 1100
 test-music-import-folder 340
 test-music-replace 1050
 test-music-soulseek 300
-test-music-soulseek-fetch 400
+test-music-soulseek-fetch 480
 test-music-soulseek-folder 5
 test-music-tag 2
 test-outbound 21

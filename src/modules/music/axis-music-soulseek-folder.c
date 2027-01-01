@@ -129,6 +129,7 @@ typedef struct
 	gchar      separator;
 	gint       disc;	/* its last name reads as one, and it is in a folder: @parent */
 	gchar     *parent;	/* nullable */
+	gboolean   titled;	/* a word follows the number, as in "CD 10 Hits" */
 	GPtrArray *files;	/* AxisSlskdFile, borrowed: its audio */
 	gboolean   hostile;	/* an audio file whose name fails is in it */
 } Group;
@@ -142,6 +143,22 @@ group_free(gpointer data)
 	g_free(group->parent);
 	g_ptr_array_unref(group->files);
 	g_free(group);
+}
+
+/* Whether a plain word follows the number of a disc's folder: "CD 10 Hits", and
+ * not "CD1", "CD 1 (Bonus)" or "Disc 2 - Live". */
+static gboolean
+disc_titled(const gchar *name)
+{
+	const gchar *p = name;
+
+	while (*p != '\0' && !g_ascii_isdigit(*p))
+		p++;
+	while (g_ascii_isdigit(*p))
+		p++;
+	while (*p == ' ' || *p == '_' || *p == '.')
+		p++;
+	return *p != '\0' && g_unichar_isalnum(g_utf8_get_char(p));
 }
 
 static Group *
@@ -163,6 +180,7 @@ group_of(
 	group->files = g_ptr_array_new();
 	up = last_separator(group->folder);
 	group->disc = axis_music_disc_of_dir(up != NULL ? up + 1 : group->folder);
+	group->titled = group->disc > 0 && disc_titled(up != NULL ? up + 1 : group->folder);
 	if (group->disc > 0 && up != NULL)
 		group->parent = g_strndup(group->folder, (gsize)(up - group->folder));
 	g_ptr_array_add(groups, group);
@@ -388,6 +406,18 @@ axis_music_soulseek_folders(const AxisSlskdPeer *peer)
 			g_hash_table_insert(discs_of, group->parent, discs);
 		}
 		g_ptr_array_add(discs, group);
+	}
+	/* (Alone in its folder, one that a word follows is an album's own name.) */
+	for (i = 0; i < groups->len; i++) {
+		Group *group = g_ptr_array_index(groups, i);
+		GPtrArray *discs = group->titled && group->parent != NULL ? g_hash_table_lookup(discs_of, group->parent) : NULL;
+
+		if (!group->titled || (discs != NULL && (discs->len > 1 || g_ptr_array_index(discs, 0) != group)))
+			continue;
+		if (discs != NULL)
+			g_hash_table_remove(discs_of, group->parent);
+		g_clear_pointer(&group->parent, g_free);
+		group->disc = 0;
 	}
 	for (i = 0; i < groups->len; i++) {
 		const Group *group = g_ptr_array_index(groups, i);

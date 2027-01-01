@@ -128,6 +128,20 @@ axis_music_soulseek_stop(
 	gint64             now
 );
 
+/* Within a change: slskd itself failed a fetch; with @setup it is set up so that
+ * it can take none.  Three failures in a row, or the one fault of its setup,
+ * and no fetch is made for an hour. */
+void
+axis_music_soulseek_fetch_failed(
+	AxisMusicSoulseek *source,
+	gboolean           setup,
+	gint64             now
+);
+
+/* Within a change: slskd did its part of a fetch, whatever became of it. */
+void
+axis_music_soulseek_fetch_went(AxisMusicSoulseek *source);
+
 /* Why the source asks for nothing new now (a clause), %NULL when it may. */
 const gchar *
 axis_music_soulseek_closed(
@@ -211,12 +225,15 @@ axis_music_soulseek_folder_from(
 /**
  * AxisMusicSoulseekUsed:
  * @fetches: this half may fetch no folder more now, until @fetches_until_us
- * @listings: no folder more is listed now, until @listings_until_us
+ * @listings_left: how many folders more may be listed now, a disc's folder one
+ * @listings: none, until @listings_until_us; nothing at all is then fetched,
+ *   since a peer that cannot be reached takes one
  */
 typedef struct
 {
 	gboolean fetches;
 	gint64   fetches_until_us;
+	gint64   listings_left;
 	gboolean listings;
 	gint64   listings_until_us;
 } AxisMusicSoulseekUsed;
@@ -236,9 +253,15 @@ axis_music_soulseek_used(
 /* A listing of a folder is asked for an answer at most so often. */
 #define AXIS_MUSIC_SOULSEEK_ANSWER_LISTINGS 3
 #define AXIS_MUSIC_SOULSEEK_DAY_LISTINGS    30
+#define AXIS_MUSIC_SOULSEEK_NO_LISTINGS     "the listings that may be asked for now are used, and a person who is" \
+	" offline takes one"
 
-/* The schedule's fetches of one album that failed, in a year. */
+/* The schedule's fetches of one album that its peers or its folders failed, in a
+ * year. */
 #define AXIS_MUSIC_SOULSEEK_ALBUM_FETCHES   3
+
+/* A folder that slskd itself failed so often within a day is passed over. */
+#define AXIS_MUSIC_SOULSEEK_SLSKD_FAILED    2
 
 /* A peer that could not be reached rests so long, with this for the reason. */
 #define AXIS_MUSIC_SOULSEEK_UNREACHED_S     (60 * 60)
