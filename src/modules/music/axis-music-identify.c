@@ -308,8 +308,6 @@ format_word(
 	gint         bit_depth,
 	gint64       bitrate
 ){
-	gint64 kbps = bitrate > 0 ? bitrate / 1000 : 0;
-
 	if (codec == NULL)
 		return "other";
 	if (strcmp(codec, "flac") == 0)
@@ -323,8 +321,7 @@ format_word(
 	if (g_str_has_prefix(codec, "pcm_"))
 		return axis_music_format_name(AXIS_MUSIC_FORMAT_WAV);
 	if (strcmp(codec, "mp3") == 0 || strcmp(codec, "mp3float") == 0)
-		return axis_music_format_name(kbps >= 310 ? AXIS_MUSIC_FORMAT_MP3_320 : kbps >= 220 ? AXIS_MUSIC_FORMAT_MP3_V0 :
-			AXIS_MUSIC_FORMAT_MP3);
+		return axis_music_format_name(axis_music_mp3_class(bitrate));
 	if (strcmp(codec, "aac") == 0)
 		return axis_music_format_name(AXIS_MUSIC_FORMAT_AAC);
 	if (strcmp(codec, "opus") == 0)

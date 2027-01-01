@@ -11,8 +11,8 @@
 
 /* ── Names of things ────────────────────────────────────────────── */
 
-static const gchar *const protocol_names[] = { "usenet", "torrent", "youtube", "direct", NULL };
-static const gchar *const protocol_labels[] = { "Usenet", "Torrent", "YouTube", "Direct", NULL };
+static const gchar *const protocol_names[] = { "usenet", "torrent", "youtube", "direct", "soulseek", NULL };
+static const gchar *const protocol_labels[] = { "Usenet", "Torrent", "YouTube", "Direct", "Soulseek", NULL };
 
 static const gchar *const state_names[] = {
 	"sending", "queued", "downloading", "paused", "completed", "failed", "gone", "removed", "imported", NULL
@@ -58,7 +58,7 @@ name_of(
 const gchar *
 axis_download_protocol_to_string(AxisDownloadProtocol protocol)
 {
-	return name_of(protocol_names, 4, (gint)protocol);
+	return name_of(protocol_names, 5, (gint)protocol);
 }
 
 gboolean
@@ -108,7 +108,7 @@ axis_download_protocol_from_string(
 const gchar *
 axis_download_protocol_label(AxisDownloadProtocol protocol)
 {
-	return name_of(protocol_labels, 4, (gint)protocol);
+	return name_of(protocol_labels, 5, (gint)protocol);
 }
 
 const gchar *

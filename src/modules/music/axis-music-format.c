@@ -69,6 +69,14 @@ axis_music_format_mp3(AxisMusicFormat format)
 		format == AXIS_MUSIC_FORMAT_MP3;
 }
 
+AxisMusicFormat
+axis_music_mp3_class(gint64 bits_per_s)
+{
+	gint64 kbps = bits_per_s > 0 ? bits_per_s / 1000 : 0;
+
+	return kbps >= 310 ? AXIS_MUSIC_FORMAT_MP3_320 : kbps >= 220 ? AXIS_MUSIC_FORMAT_MP3_V0 : AXIS_MUSIC_FORMAT_MP3;
+}
+
 AxisMusicCategory
 axis_music_category_of(
 	const gint *categories,

@@ -37,6 +37,8 @@ typedef struct
 	gchar            *folder_warning;	/* (owner lock) its folder for Axis is shared, as last found; NULL */
 	gint64            partial_since_us;	/* (owner lock) since when its list of Axis's downloads has not been whole;
 						 * 0 while it is */
+	gint64            silent_since_us;	/* (owner lock, monotonic) the first poll it has not answered since it last
+						 * answered one, for a kind with quick_polls; 0 when it answered */
 } AxisDownloadSlot;
 
 struct _AxisDownloads
@@ -47,6 +49,8 @@ struct _AxisDownloads
 	AxisSettings          *settings;	/* owned reference, nullable */
 	GPtrArray             *kinds;	/* const AxisDownloadKindInfo * */
 	AxisDownloadTuning     tuning;
+	gint64                 started_us;	/* when this layer was made: Axis's start */
+	GMutex                 folder_lock;	/* held while Axis removes the folder of a download and records it */
 	gint                   fault;	/* atomic AxisDownloadFault */
 	GCancellable          *cancel;
 	gint                   stopped;	/* atomic */
@@ -84,6 +88,11 @@ struct _AxisDownloadConn
 	gboolean                    sent;	/* a request of this connection may have reached the client */
 	gboolean                    list_partial;	/* the kind's last list is not whole */
 	const gchar                *category;	/* borrowed from the target: Axis's category or label there */
+	const AxisDownloadTarget   *target;	/* borrowed */
+	AxisDownloadSlot           *slot;	/* borrowed; its call lock is held, but while a call with its own limit waits */
+	GCancellable               *cancel;	/* borrowed: this call's */
+	AxisHttpSession            *own_session;	/* in place of the slot's, when that one was replaced meanwhile */
+	gchar                      *last_words;	/* a 400's words, safe to show (rest_api); NULL if none */
 };
 
 /* ── axis-download.c ─────────────────────────────────────────────── */
@@ -187,7 +196,9 @@ typedef gboolean (*AxisDownloadCallFunc)(
 
 /*
  * Loads client @id's configuration and secret, takes its call lock, makes
- * (or reuses) its session and runs @func with a connection to it.  Fails
+ * (or reuses) its session and runs @func with a connection to it.  The lock
+ * is let go while a call with a time limit of its own waits
+ * (axis_download_conn_post_within()), and held again when that returns.  Fails
  * with %AXIS_DOWNLOAD_ERROR_NOT_FOUND for no such client, and with
  * %AXIS_DOWNLOAD_ERROR_INVALID when its kind is not one this daemon has.
  * *@sent (optional) says whether a request may have reached the client.
@@ -305,6 +316,19 @@ axis_download_locate_full(
 	gchar           **rel_path,
 	guint64          *inode,
 	gchar           **problem
+);
+
+/* When a client polled at @now_us (monotonic) is polled next: @usual_us
+ * later, or, while it is @silent (it did not answer, its kind has quick_polls
+ * and it has downloads in progress), every %AXIS_DOWNLOAD_QUICK_POLL_S seconds
+ * for at most %AXIS_DOWNLOAD_QUICK_POLLS_FOR_S from *@silent_since_us, which
+ * is kept here. */
+gint64
+axis_download_next_poll(
+	gint64   *silent_since_us,
+	gint64    now_us,
+	gboolean  silent,
+	gint64    usual_us
 );
 
 G_END_DECLS

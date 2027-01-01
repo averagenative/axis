@@ -15,9 +15,10 @@
  *  - A recorded download missing from the list for downloads.gone_after
  *    polls in a row becomes gone.
  *  - A 'sending' record that this process is not sending now, older than
- *    AXIS_DOWNLOAD_RECONCILE_AFTER_S, is matched to an item by info-hash
- *    (a torrent) or by name, adopting the item's identifier; with no match
- *    it is failed, and nothing is sent again.
+ *    AXIS_DOWNLOAD_RECONCILE_AFTER_S (or its kind's own wait), is matched
+ *    to an item by its identifier when Axis chose that itself, else by
+ *    info-hash (a torrent) or by name, adopting the item's identifier; with
+ *    no match it is failed, and nothing is sent again.
  *  - A client that cannot be listed is recorded as such; its downloads are
  *    left exactly as they were.
  */
@@ -452,8 +453,10 @@ find_by_ref(
 	return NULL;
 }
 
-/* An item for a 'sending' record: the same info-hash, or, without one, the
- * same name; never one whose identifier a live record has. */
+/* An item for a 'sending' record: the one of its identifier when that was
+ * known before it was sent (AxisDownloadKindInfo.ref_of), and no other, of
+ * whatever name; else the same info-hash, or, without one, the same name;
+ * never one whose identifier a live record has. */
 static AxisDownloadItem *
 find_for_sending(
 	GPtrArray              *items,
@@ -462,6 +465,8 @@ find_for_sending(
 ){
 	guint i;
 
+	if (record->client_ref != NULL)
+		return g_hash_table_contains(taken, record->client_ref) ? NULL : find_by_ref(items, record->client_ref);
 	for (i = 0; i < items->len; i++) {
 		AxisDownloadItem *item = g_ptr_array_index(items, i);
 
@@ -478,6 +483,18 @@ find_for_sending(
 			return item;
 	}
 	return NULL;
+}
+
+/* When the client's list may say what became of a record left 'sending'. */
+static gint64
+settled_at_us(
+	AxisDownloads              *self,
+	const AxisDownloadKindInfo *kind,
+	const AxisDownloadInfo     *record
+){
+	if (kind->reconcile_after_s == 0)
+		return record->created_us + (gint64)AXIS_DOWNLOAD_RECONCILE_AFTER_S * G_USEC_PER_SEC;
+	return MAX(record->created_us, self->started_us) + (gint64)kind->reconcile_after_s * G_USEC_PER_SEC;
 }
 
 static gboolean
@@ -538,6 +555,8 @@ poll_call(
 		}
 		/* Nothing about the downloads is concluded from a client that
 		 * did not answer: they keep their state, and the page its age. */
+		report->silent = kind->quick_polls &&
+			g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREACHABLE);
 		return store_reach(self, target->info->id, failure, error);
 	}
 	report->reached = TRUE;
@@ -599,11 +618,12 @@ poll_call(
 	if (!ok)
 		return FALSE;
 
-	/* Identifiers live records hold, which a 'sending' one cannot adopt. */
+	/* Identifiers live records hold, which a 'sending' one cannot adopt (its
+	 * own, when it was known before it was sent, is no reason against it). */
 	for (i = 0; i < records->len; i++) {
 		const AxisDownloadInfo *record = g_ptr_array_index(records, i);
 
-		if (record->client_ref != NULL)
+		if (record->client_ref != NULL && record->state != AXIS_DOWNLOAD_SENDING)
 			g_hash_table_add(taken, record->client_ref);
 	}
 
@@ -613,9 +633,11 @@ poll_call(
 		Change *change;
 
 		if (record->state == AXIS_DOWNLOAD_SENDING) {
-			if (axis_download_is_sending(self, record->id) ||
-			    now_us - record->created_us < (gint64)AXIS_DOWNLOAD_RECONCILE_AFTER_S * G_USEC_PER_SEC)
+			if (axis_download_is_sending(self, record->id) || now_us < settled_at_us(self, kind, record)) {
+				if (record->client_ref != NULL)
+					g_hash_table_add(taken, record->client_ref);
 				continue;
+			}
 			item = find_for_sending(items, taken, record);
 			/* Not in a list that is not whole: it may be in what was not shown. */
 			if (item == NULL && report->partial) {
@@ -624,8 +646,9 @@ poll_call(
 			}
 			/* Nor while an entry that cannot be read may be it (by its hash, or
 			 * any, for one known by its name only). */
-			if (item == NULL && g_hash_table_size(held) > 0 &&
-			    (record->info_hash == NULL || g_hash_table_contains(held, record->info_hash))) {
+			if (item == NULL && g_hash_table_size(held) > 0 && (record->client_ref != NULL ?
+			    g_hash_table_contains(held, record->client_ref) :
+			    record->info_hash == NULL || g_hash_table_contains(held, record->info_hash))) {
 				report->held++;
 				continue;
 			}
@@ -855,6 +878,24 @@ followed_clients(
 	return TRUE;
 }
 
+gint64
+axis_download_next_poll(
+	gint64   *silent_since_us,
+	gint64    now_us,
+	gboolean  silent,
+	gint64    usual_us
+){
+	if (!silent) {
+		*silent_since_us = 0;
+		return now_us + usual_us;
+	}
+	if (*silent_since_us == 0)
+		*silent_since_us = now_us;
+	if (now_us - *silent_since_us >= (gint64)AXIS_DOWNLOAD_QUICK_POLLS_FOR_S * G_USEC_PER_SEC)
+		return now_us + usual_us;
+	return now_us + MIN(usual_us, (gint64)AXIS_DOWNLOAD_QUICK_POLL_S * G_USEC_PER_SEC);
+}
+
 gboolean
 axis_downloads_run_tracking(
 	AxisDownloads   *self,
@@ -909,7 +950,8 @@ axis_downloads_run_tracking(
 				/* In progress, or just finished something: look again soon. */
 				active = due->active || report.waiting > 0 || report.completed > 0 || report.adopted > 0;
 				g_mutex_lock(&self->lock);
-				state->next_poll_us = g_get_monotonic_time() + (active ? active_us : idle_us);
+				state->next_poll_us = axis_download_next_poll(&state->silent_since_us, g_get_monotonic_time(),
+					report.silent && due->active, active ? active_us : idle_us);
 				due_us = state->next_poll_us;
 				g_mutex_unlock(&self->lock);
 			}

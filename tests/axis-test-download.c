@@ -389,6 +389,16 @@ static const AxisDownloadKindInfo usenet_kind = {
 	NULL, NULL, FALSE
 };
 
+void
+axis_test_download_assert_plain_kind(const AxisDownloadKindInfo *kind)
+{
+	g_assert_false(kind->rest_api);
+	g_assert_null(kind->ref_of);
+	g_assert_cmpuint(kind->reconcile_after_s, ==, 0);
+	g_assert_false(kind->quick_polls);
+	g_assert_null(kind->folder_name);
+}
+
 const AxisDownloadKindInfo *
 axis_test_download_kind(AxisDownloadProtocol protocol)
 {

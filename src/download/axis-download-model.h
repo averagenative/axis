@@ -43,13 +43,17 @@ G_BEGIN_DECLS
  * @AXIS_DOWNLOAD_DIRECT: a release of a direct source, which Axis fetches
  *   itself through a built-in client (add-books-module, stage 6:
  *   modules/books/axis-books-source.h).  No indexer has releases of it
+ * @AXIS_DOWNLOAD_SOULSEEK: a folder of a Soulseek user, as a description
+ *   that Axis wrote, for a client program of that network (slskd).  A source
+ *   of Music only; no indexer has releases of it
  */
 typedef enum
 {
 	AXIS_DOWNLOAD_USENET,
 	AXIS_DOWNLOAD_TORRENT,
 	AXIS_DOWNLOAD_YOUTUBE,
-	AXIS_DOWNLOAD_DIRECT
+	AXIS_DOWNLOAD_DIRECT,
+	AXIS_DOWNLOAD_SOULSEEK
 } AxisDownloadProtocol;
 
 /* Whether @protocol is one that only a built-in client takes
@@ -73,7 +77,7 @@ axis_download_address_valid(const gchar *text);
 gboolean
 axis_download_direct_ref_valid(const gchar *text);
 
-/* "usenet", "torrent", "youtube", "direct" */
+/* "usenet", "torrent", "youtube", "direct", "soulseek" */
 const gchar *
 axis_download_protocol_to_string(AxisDownloadProtocol protocol);
 
@@ -83,7 +87,7 @@ axis_download_protocol_from_string(
 	AxisDownloadProtocol *protocol
 );
 
-/* "Usenet", "Torrent", "YouTube", "Direct" */
+/* "Usenet", "Torrent", "YouTube", "Direct", "Soulseek" */
 const gchar *
 axis_download_protocol_label(AxisDownloadProtocol protocol);
 

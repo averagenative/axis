@@ -1128,6 +1128,85 @@ test_removed_download_files_on_the_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&page);
 }
 
+static gchar *
+lane_folder_name(const AxisDownloadKindInfo *self, const gchar *client_ref)
+{
+	return g_strdup(client_ref);
+}
+
+/* A Soulseek download removed with its files, whose client deletes none: the
+ * pages say that its folder waits, then that Axis deleted it, and in the other
+ * cases that its client did not have it, and that the folder was left. */
+static void
+test_folder_of_axis_on_the_pages(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		const gchar *sql;
+		gboolean     forgotten;	/* its client does not have it */
+		gboolean     read_only;
+		const gchar *done;
+		const gchar *says;
+		const gchar *line;
+	} cases[] = {
+		{ NULL, FALSE, TRUE, "done=folder-waits", "but its folder there could not be deleted yet.",
+		  "Its folder at the download client: Its client let go of it, but its folder there, " },
+		{ NULL, FALSE, FALSE, "done=removed-data", "The download was removed from its download client",
+		  "Its folder at the download client: Axis deleted it." },
+		{ NULL, TRUE, FALSE, "done=gone-folder", "The client no longer had the download. What became of its folder",
+		  "Its folder at the download client: Axis deleted it." },
+		{ "UPDATE download_client SET downloads_folder = NULL", FALSE, FALSE, "done=folder-left",
+		  "and Axis left its folder there where it is.",
+		  "Its files were left where they are: Axis does not know the client&#39;s downloads folder." },
+	};
+	static AxisDownloadKindInfo kind;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *category = NULL;
+	gint64 client = 0;
+	gint64 id = downloading(fx, &client);
+	g_autofree gchar *ref = ref_of(fx, id);
+	g_autofree gchar *folder = NULL;
+	guint i;
+
+	kind = *axis_test_download_kind(AXIS_DOWNLOAD_TORRENT);
+	kind.name = "testlane";
+	kind.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	kind.folder_name = lane_folder_name;
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &kind, &error));
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'testlane', downloads_folder = '/lane'");
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, client, "/lane", fx->volume_id, "lane", &error));
+	g_assert_no_error(error);
+	category = axis_test_db_query(fx->t->db, "SELECT category FROM download_client");
+	folder = g_build_filename(fx->disk, "lane", category, ref, NULL);
+	axis_test_download_fake_say_gone(fx->fake, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *back = g_strdup_printf("/downloads?%s", cases[i].done);
+		AxisTestReply removed;
+		AxisTestReply page;
+
+		g_test_message("case %u", i);
+		g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+		axis_test_db_exec(fx->t->db, "UPDATE download SET protocol = 'soulseek', state = 'downloading', finished_at ="
+			" NULL, folder_removal = NULL, folder_removal_text = NULL, folder_removal_since = NULL");
+		if (!cases[i].forgotten)
+			axis_test_download_fake_put(fx->fake, ref, "Made up", category, NULL, "downloading", 1000, 10, NULL, NULL);
+		if (cases[i].sql != NULL)
+			axis_test_db_exec(fx->t->db, cases[i].sql);
+		g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, cases[i].read_only ? "true" :
+			"false", &error));
+		removed = post_as(fx, fx->admin, "/downloads/remove/1", "/downloads/remove/1", "confirm=yes&delete_data=yes");
+		g_assert_cmpuint(removed.status, ==, 303);
+		assert_contains(axis_test_reply_header(&removed, "Location"), cases[i].done);
+		page = get_as(fx, fx->admin, back);
+		assert_contains(page.body, cases[i].says);
+		assert_contains(page.body, cases[i].line);
+		assert_lacks(page.body, "Files left at the download client");
+		assert_csp_clean(page.body);
+		g_assert_cmpint(g_file_test(folder, G_FILE_TEST_EXISTS), ==, cases[i].read_only || cases[i].sql != NULL);
+		axis_test_reply_clear(&removed);
+		axis_test_reply_clear(&page);
+	}
+}
+
 /* Spec (downloaders): switched off, a client is sent no new downloads and
  * the ones it has are followed to the end, as its pages say. */
 static void
@@ -1614,6 +1693,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web-downloads/" path, Fixture, NULL, func)
+	ADD("downloads/folder-of-axis", test_folder_of_axis_on_the_pages);
 	ADD("clients/administrators-only", test_clients_page_is_for_administrators);
 	ADD("clients/empty", test_clients_page_empty);
 	ADD("clients/add-edit-test", test_add_edit_and_test_a_client);

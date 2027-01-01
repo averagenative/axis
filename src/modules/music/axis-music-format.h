@@ -100,6 +100,12 @@ axis_music_format_lossless(AxisMusicFormat format);
 gboolean
 axis_music_format_mp3(AxisMusicFormat format);
 
+/* The class of an MP3 file whose audio is @bits_per_s (0 or less: not known):
+ * MP3 320 from 310 kbit/s on, MP3 V0 from 220, else
+ * %AXIS_MUSIC_FORMAT_MP3.  The one place of these figures. */
+AxisMusicFormat
+axis_music_mp3_class(gint64 bits_per_s);
+
 /**
  * AxisMusicCategory:
  *

@@ -1847,7 +1847,8 @@ import_done(
 
 		axis_web_browser_fact(facts, "At the download client",
 			info->client_removal_text != NULL ? info->client_removal_text :
-			g_strcmp0(info->client_removal, "kept") == 0 ? (usenet ? "Left with its client." :
+			g_strcmp0(info->client_removal, "kept") == 0 ? (usenet || g_strcmp0(info->protocol, "soulseek") == 0 ?
+			"Left with its client." :
 			"Left with its client (a torrent is left seeding).") :
 			g_strcmp0(info->client_removal, "done") == 0 ? (usenet ? "The job was removed from its client." :
 			"Removed from its client with its downloaded files.") :

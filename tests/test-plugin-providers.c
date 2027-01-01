@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "axis-test-case.h"
+#include "axis-test-download.h"
 #include "axis-test-library.h"
 #include "axis-test-plugin.h"
 #include "core/axis-data-dir.h"
@@ -163,6 +164,8 @@ test_download(Fixture *fx, gconstpointer data)
 	AxisDownloadTestResult result;
 	g_autoptr(GError) error = NULL;
 
+	/* (As every kind but slskd's: no PUT, no DELETE, no folder to remove.) */
+	axis_test_download_assert_plain_kind(axis_downloads_find_kind(fx->downloads, "testclient"));
 	g_assert_true(axis_downloads_test_client(fx->downloads, fx->client, &result, &error));
 	g_assert_no_error(error);
 	g_assert_cmpstr(result.version, ==, "1");

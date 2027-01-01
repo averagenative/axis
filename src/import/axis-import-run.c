@@ -5431,7 +5431,8 @@ finish(
 	 * and the folder it left the download in is its kind's to remove.) */
 	const gchar *removal = run->not_ours ? "kept" : run->released != NULL ? run->released : run->download_id > 0 &&
 		run->protocol_known && !builtin_download(run) ? (!leaves && (run->protocol ==
-		AXIS_DOWNLOAD_USENET || run->settings.torrents_remove) ? "pending" : "kept") : NULL;
+		AXIS_DOWNLOAD_USENET || run->protocol == AXIS_DOWNLOAD_SOULSEEK || run->settings.torrents_remove) ? "pending" :
+		"kept") : NULL;
 	/* What SABnzbd keeps of a Usenet job after removing it, and what a torrent
 	 * whose files were moved left (axis-import-folder.c); never a torrent that
 	 * is not Axis's any more. */
@@ -5732,7 +5733,8 @@ moves(
 		*why = g_strdup("files imported by hand from a folder are never moved: they stay where they are");
 		return TRUE;
 	}
-	if (run->protocol == AXIS_DOWNLOAD_USENET) {
+	/* (Neither is seeded from there, whatever is done with torrents.) */
+	if (run->protocol == AXIS_DOWNLOAD_USENET || run->protocol == AXIS_DOWNLOAD_SOULSEEK) {
 		*moving = TRUE;
 		return TRUE;
 	}
@@ -7567,7 +7569,8 @@ finish_units(
 	/* (Nothing to ask of a built-in client: as in finish().) */
 	const gchar *removal = run->not_ours ? "kept" : run->released != NULL ? run->released : complete &&
 		run->download_id > 0 && run->protocol_known && !builtin_download(run) ? (!leaves &&
-		(run->protocol == AXIS_DOWNLOAD_USENET || run->settings.torrents_remove) ? "pending" : "kept") : NULL;
+		(run->protocol == AXIS_DOWNLOAD_USENET || run->protocol == AXIS_DOWNLOAD_SOULSEEK ||
+		run->settings.torrents_remove) ? "pending" : "kept") : NULL;
 	/* What SABnzbd keeps of a Usenet job after removing it, and what a torrent
 	 * whose files were moved left (axis-import-folder.c); never a torrent that
 	 * is not Axis's any more. */

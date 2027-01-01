@@ -1487,7 +1487,6 @@ static AxisMusicFormat
 format_of_file(const AxisMediaInfo *media)
 {
 	Family family = family_of_codec(media->audio_codec);
-	gint64 kbps = media->audio_bitrate_total > 0 ? media->audio_bitrate_total / 1000 : 0;
 
 	switch (family) {
 	case FAMILY_FLAC:
@@ -1501,7 +1500,7 @@ format_of_file(const AxisMediaInfo *media)
 	case FAMILY_PCM:
 		return AXIS_MUSIC_FORMAT_WAV;
 	case FAMILY_MP3:
-		return kbps >= 310 ? AXIS_MUSIC_FORMAT_MP3_320 : kbps >= 220 ? AXIS_MUSIC_FORMAT_MP3_V0 : AXIS_MUSIC_FORMAT_MP3;
+		return axis_music_mp3_class(media->audio_bitrate_total);
 	case FAMILY_AAC:
 		return AXIS_MUSIC_FORMAT_AAC;
 	case FAMILY_OPUS:
