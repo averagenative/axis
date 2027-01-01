@@ -2213,6 +2213,98 @@ test_put_refused_for_a_session_that_is_not_a_plugin_s(Fixture *fx, gconstpointer
 	g_assert_false(axis_test_plex_saw_non_get(fx->plex));
 }
 
+/* A download client's session that is given it sends PUT and DELETE, with its
+ * key in the header and followed nowhere, and keeps the first bytes of a 400;
+ * one that is not given it sends neither, and keeps none. */
+static void
+test_client_put_delete(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = download_config_for(fx);
+	g_autoptr(AxisHttpSession) session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT);
+	g_autoptr(AxisHttpSession) plain = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT);
+	AxisTestPlex *other = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(other);
+	g_autofree gchar *elsewhere = g_strconcat(base, "/batch/2", NULL);
+	g_autoptr(GBytes) payload = text_bytes("{\"state\":\"cancelled\"}");
+	g_autoptr(GBytes) said = text_bytes("{\"error\":\"listed twice\"}");
+	g_autofree gchar *long_text = g_strnfill(AXIS_HTTP_REFUSAL_BYTES * 3, 'w');
+	g_autoptr(GBytes) long_said = text_bytes(long_text);
+	g_autofree gchar *transcript = NULL;
+	g_autofree gchar *key = NULL;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisHttpResponse response = { 0 };
+
+	axis_test_plex_route_full(fx->plex, "/batch/1", 200, "application/json", payload, NULL);
+	axis_test_plex_route(fx->plex, "/batch/2", -1, AXIS_TEST_PLEX_REDIRECT, 307, elsewhere, 0);
+	axis_test_plex_route_full(fx->plex, "/batch/3", 400, "application/json", said, NULL);
+	axis_test_plex_route_full(fx->plex, "/batch/4", 400, "text/plain", long_said, NULL);
+
+	/* Not given it: a PUT, a DELETE and a 400's words are as they were. */
+	axis_http_response_clear(&response);
+	g_assert_false(axis_http_session_put(plain, "/batch/1", "application/json", payload, NULL, &body, &response,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_assert_false(response.sent);
+	g_clear_error(&error);
+	axis_http_response_clear(&response);
+	g_assert_false(axis_http_session_delete(plain, "/batch/1", NULL, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_assert_false(response.sent);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+	axis_http_response_clear(&response);
+	g_assert_false(axis_http_session_post(plain, "/batch/3", "application/json", payload, NULL, &body, &response,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpuint(response.status, ==, 400);
+	g_assert_true(response.refusal == NULL || response.refusal[0] == '\0');
+	g_clear_error(&error);
+
+	axis_http_session_allow_rest(session);
+	axis_test_plex_reset_requests(fx->plex);
+	axis_http_response_clear(&response);
+	g_assert_true(axis_http_session_put(session, "/batch/1", "application/json", payload, NULL, &body, &response,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(response.status, ==, 200);
+	g_clear_pointer(&body, g_bytes_unref);
+	axis_http_response_clear(&response);
+	g_assert_true(axis_http_session_delete(session, "/batch/1", NULL, &body, &response, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&body, g_bytes_unref);
+	transcript = axis_test_plex_transcript(fx->plex);
+	g_assert_nonnull(strstr(transcript, "PUT /batch/1"));
+	g_assert_nonnull(strstr(transcript, "DELETE /batch/1"));
+	key = axis_test_plex_last_header(fx->plex, "/batch/1", "X-Api-Key");
+	g_assert_cmpstr(key, ==, TOKEN);
+
+	/* Neither goes where a redirect says. */
+	g_assert_false(axis_http_session_put(session, "/batch/2", "application/json", payload, NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_clear_error(&error);
+	g_assert_false(axis_http_session_delete(session, "/batch/2", NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(other), ==, 0);
+
+	/* A 400 says why, in its first bytes. */
+	axis_http_response_clear(&response);
+	g_assert_false(axis_http_session_post(session, "/batch/3", "application/json", payload, NULL, &body, &response,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpuint(response.status, ==, 400);
+	g_assert_nonnull(response.refusal);
+	g_assert_nonnull(strstr(response.refusal, "listed twice"));
+	g_clear_error(&error);
+	axis_http_response_clear(&response);
+	g_assert_false(axis_http_session_delete(session, "/batch/4", NULL, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpuint(strlen(response.refusal), <=, AXIS_HTTP_REFUSAL_BYTES);
+	axis_http_response_clear(&response);
+	axis_test_plex_free(other);
+}
+
 /* A PUT that is redirected is not sent again, to another host or to its own. */
 static void
 test_put_is_never_followed_on_a_redirect(Fixture *fx, gconstpointer data)
@@ -3562,6 +3654,11 @@ test_one_rescan_call_site(void)
 			g_assert_cmpuint(count_of(text, "axis_http_post_rescan"), ==, 1);
 			calls += count_of(text, "axis_http_post_rescan(");
 		}
+		/* Only the downloads layer's connection gives a session PUT and DELETE,
+		 * for a kind that asks for them, and sends them. */
+		if ((strstr(text, "axis_http_session_allow_rest") != NULL || strstr(text, "axis_http_session_delete") != NULL) &&
+		    strcmp(path, "src/download/axis-download-conn.c") != 0)
+			g_error("%s sends PUT or DELETE as a download client; only the downloads layer's connection may", path);
 		/* Nothing in src/compat/ or src/meta/ builds a request of its own. */
 		if ((g_str_has_prefix(path, "src/compat/") || g_str_has_prefix(path, "src/meta/")) &&
 		    (strstr(text, "SOUP_METHOD_") != NULL || strstr(text, "soup_message_new") != NULL))
@@ -3574,11 +3671,15 @@ test_one_rescan_call_site(void)
 	g_assert_cmpuint(count_of(client, "SOUP_METHOD_POST, path, content_type"), ==, 1);
 	g_assert_cmpuint(count_of(client, "SOUP_METHOD_GET, path, NULL, NULL"), ==, 3);
 	g_assert_cmpuint(count_of(client, "login_request.method, login_request.path"), ==, 1);
-	/* PUT: one request, and the gate lets it through for a plugin's session alone. */
+	/* PUT: one request, and the gate lets it through for a plugin's session,
+	 * and for a download client's that was given PUT and DELETE. */
 	g_assert_cmpuint(count_of(client, "SOUP_METHOD_PUT, path, content_type"), ==, 1);
-	g_assert_cmpuint(count_of(client, "SOUP_METHOD_PUT"), ==, 2);
+	g_assert_cmpuint(count_of(client, "SOUP_METHOD_PUT"), ==, 3);
 	g_assert_nonnull(strstr(client, "session->purpose == AXIS_HTTP_PURPOSE_PLUGIN && strcmp(method, SOUP_METHOD_PUT) == 0"));
-	g_assert_null(strstr(client, "SOUP_METHOD_DELETE"));
+	g_assert_cmpuint(count_of(client, "session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT && session->rest) {"), ==, 1);
+	/* DELETE: one request, and that gate alone. */
+	g_assert_cmpuint(count_of(client, "SOUP_METHOD_DELETE, path, NULL, NULL"), ==, 1);
+	g_assert_cmpuint(count_of(client, "SOUP_METHOD_DELETE"), ==, 2);
 	g_assert_null(strstr(client, "SOUP_METHOD_PATCH"));
 }
 
@@ -3845,6 +3946,7 @@ main(int argc, char **argv)
 	ADD("put/plugin", test_put_from_a_plugin_session);
 	ADD("put/not-a-plugin", test_put_refused_for_a_session_that_is_not_a_plugin_s);
 	ADD("put/redirect", test_put_is_never_followed_on_a_redirect);
+	ADD("client-put-delete", test_client_put_delete);
 #undef ADD
 	g_test_add_func("/http/retry-after", test_retry_after_forms);
 	g_test_add_func("/http/ratelimit-reset", test_ratelimit_reset_forms);

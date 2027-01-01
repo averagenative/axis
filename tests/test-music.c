@@ -1753,6 +1753,852 @@ test_fix_plan_rows(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_plan WHERE scope = 'all'"), ==, 1);
 }
 
+/* ── What the shared code asks of Music (stage 8, its first part) ── */
+
+/*
+ * A kind of download client for the protocol soulseek that asks the network
+ * nothing, and an owner that is Music but for the answers below: what comes
+ * with the table of Soulseek's fetches is played by these.
+ */
+static struct
+{
+	guint              n_added;
+	void             (*during)(Fixture *fx);	/* run while a release is being sent */
+	Fixture           *fx;
+	gboolean           later;	/* sends_later()'s answer */
+	gint64             not_waiting;	/* claim_waits(): every claim waits but this one */
+	guint              n_waits;
+	AxisAcquireOwnFailure answer;	/* own_failure()'s, but for its text */
+	const gchar       *text;
+	gint64             only;	/* own_failure(): "not yet" for every grab but this, 0 for none */
+	guint              n_problems;
+	AxisAcquireProblem problem;	/* the last one (its texts below) */
+	gchar              state[32];
+	gchar              message[64];
+	AxisAcquire       *acquire;
+	gint64             album;
+} lane;
+
+static gboolean
+lane_test(const AxisDownloadKindInfo *self, AxisDownloadConn *conn, const gchar *category,
+	AxisDownloadTestResult *result, GError **error)
+{
+	result->version = g_strdup("1");
+	return TRUE;
+}
+
+static gchar *
+lane_ref_of(const AxisDownloadKindInfo *self, const AxisDownloadRelease *release, GError **error)
+{
+	return g_strdup_printf("lane-%u", lane.n_added);
+}
+
+static gboolean
+lane_add(const AxisDownloadKindInfo *self, AxisDownloadConn *conn, const AxisDownloadRelease *release,
+	const gchar *category, AxisDownloadPriority priority, gchar **client_ref, GError **error)
+{
+	*client_ref = lane_ref_of(self, release, NULL);
+	lane.n_added++;
+	if (lane.during != NULL)
+		lane.during(lane.fx);
+	return TRUE;
+}
+
+static gboolean
+lane_list(const AxisDownloadKindInfo *self, AxisDownloadConn *conn, const gchar *category, GPtrArray **items,
+	GError **error)
+{
+	*items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_download_item_free);
+	return TRUE;
+}
+
+static gboolean
+lane_remove(const AxisDownloadKindInfo *self, AxisDownloadConn *conn, const gchar *client_ref, gboolean delete_data,
+	GError **error)
+{
+	return TRUE;
+}
+
+static const AxisDownloadKindInfo lane_kind = {
+	"testlane", "Test lane", AXIS_DOWNLOAD_SOULSEEK, "API key", "Folder", NULL,
+	lane_test, lane_add, lane_list, lane_remove, NULL, NULL, NULL, NULL, FALSE, NULL, NULL, FALSE,
+	TRUE, lane_ref_of, 600, TRUE, NULL
+};
+
+static gboolean
+lane_sends_later(gpointer data, const AxisAcquireGrabSpec *grab)
+{
+	return lane.later;
+}
+
+static gboolean
+lane_claim_waits(gpointer data, AxisDbConn *conn, gint64 grab_id, gboolean *waits, GError **error)
+{
+	lane.n_waits++;
+	*waits = grab_id != lane.not_waiting;
+	return TRUE;
+}
+
+static gboolean
+lane_own_failure(gpointer data, const AxisAcquireProblem *problem, AxisAcquireOwnFailure *own, GError **error)
+{
+	lane.n_problems++;
+	lane.problem = *problem;
+	g_strlcpy(lane.state, problem->state, sizeof(lane.state));
+	g_strlcpy(lane.message, problem->message != NULL ? problem->message : "", sizeof(lane.message));
+	if (lane.only != 0 && problem->grab_id != lane.only) {
+		own->answer = AXIS_ACQUIRE_ANSWER_NOT_YET;
+		return TRUE;
+	}
+	*own = lane.answer;
+	own->text = g_strdup(lane.text);
+	return TRUE;
+}
+
+/* The album of the tests, and @info, Music's owner for each to change. */
+static void
+lane_begin(
+	Fixture              *fx,
+	AxisAcquireOwnerInfo *info
+){
+	AxisDownloadClientSpec spec;
+	g_autoptr(GError) error = NULL;
+
+	memset(&lane, 0, sizeof(lane));
+	lane.fx = fx;
+	*info = *axis_music_acquire_info();
+	/* (Music's own answers come with the table of its fetches.) */
+	g_assert_true(info->takes_soulseek && info->blocks_end);
+	g_assert_true(info->sends_later == NULL && info->claim_waits == NULL && info->own_failure == NULL);
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &lane_kind, &error));
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Lane";
+	spec.kind = "testlane";
+	spec.address = "http://127.0.0.1:9";
+	spec.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
+	spec.enabled = TRUE;
+	spec.secret = "made-up-key-0001";
+	g_assert_true(axis_downloads_save_client(fx->downloads, 0, &spec, NULL, &error));
+	g_assert_no_error(error);
+}
+
+static AxisAcquire *
+lane_acquire(
+	Fixture                    *fx,
+	const AxisAcquireOwnerInfo *info
+){
+	return axis_acquire_new(fx->t->pool, fx->settings, fx->indexers, fx->downloads, fx->t->storage, info, fx->music);
+}
+
+static AxisAcquireSearchReport
+lane_search(
+	AxisAcquire *acquire,
+	gint64       album
+){
+	AxisAcquireSearchReport report;
+	AxisAcquireTarget target;
+	g_autoptr(GError) error = NULL;
+
+	memset(&target, 0, sizeof(target));
+	target.owner_id = album;
+	g_assert_true(axis_acquire_run_search(acquire, &target, "scheduled", NULL, NULL, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+static AxisAcquireFollowReport
+lane_follow(AxisAcquire *acquire)
+{
+	AxisAcquireFollowReport report;
+	g_autoptr(GError) error = NULL;
+
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_acquire_run_follow(acquire, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+static AxisAcquireGrabResult
+lane_send(
+	AxisAcquire  *acquire,
+	gint64        album,
+	gint64        grab,
+	gchar       **problem
+){
+	g_autoptr(GBytes) file = g_bytes_new_static("<?xml version=\"1.0\"?><nzb/>", 27);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *words = NULL;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	AxisAcquireTarget target;
+
+	memset(&target, 0, sizeof(target));
+	target.owner_id = album;
+	g_assert_true(axis_acquire_send_claimed(acquire, &target, grab, file, &result, &words, &error));
+	g_assert_no_error(error);
+	if (problem != NULL)
+		*problem = g_steal_pointer(&words);
+	return result;
+}
+
+/* @n albums more, each with an open grab claimed an hour ago, and with
+ * @downloads a download of it that failed. */
+static void
+many_grabs(
+	Fixture  *fx,
+	guint     n,
+	gboolean  downloads
+){
+	g_autofree gchar *titles = g_strdup_printf("INSERT INTO meta_title (kind, title, provider, provider_id)"
+		" SELECT 'album', 'Made up ' || n, 'testmany', 'many-' || n FROM generate_series(1, %u) n", n);
+
+	axis_test_db_exec(fx->t->db, titles);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_album (title_id, profile_id) SELECT id, (SELECT min(id) FROM"
+		" music_profile) FROM meta_title WHERE provider = 'testmany' ORDER BY id");
+	if (downloads)
+		axis_test_db_exec(fx->t->db, "INSERT INTO download (client_id, client_name, protocol, source, release_name,"
+			" module, title_id, client_ref, state, sent_at, finished_at) SELECT (SELECT id FROM download_client WHERE"
+			" kind = 'testlane'), 'Lane', 'soulseek', 'file', t.title, 'music', t.id, 'many-' || t.id, 'failed', now(),"
+			" now() FROM meta_title t WHERE t.provider = 'testmany'");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_grab (album_id, release_name, protocol, name_key, created_at,"
+		" download_id) SELECT a.id, t.title, 'soulseek', t.title, now() - interval '1 hour', (SELECT d.id FROM download d"
+		" WHERE d.title_id = t.id) FROM music_album a JOIN meta_title t ON t.id = a.title_id WHERE t.provider ="
+		" 'testmany' ORDER BY a.id");
+}
+
+/* A claim that the module says waits stays open however old it is, keeps no
+ * other from being settled, and is settled once it waits no more. */
+static void
+test_claim_waits(Fixture *fx, gconstpointer data)
+{
+	AxisAcquireOwnerInfo info;
+	AxisAcquireSearchReport report;
+	AxisAcquireFollowReport follow;
+	AxisAcquire *acquire;
+	g_autofree gchar *why = NULL;
+	gint64 album;
+
+	(void)data;
+	lane_begin(fx, &info);
+	album = copperfen(fx);
+	two_flacs(fx);
+	info.sends_later = lane_sends_later;
+	info.claim_waits = lane_claim_waits;
+	acquire = lane_acquire(fx, &info);
+	lane.later = TRUE;
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpint(report.grab_id, >, 0);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 0);
+	/* A young one is not asked about. */
+	lane_follow(acquire);
+	g_assert_cmpuint(lane.n_waits, ==, 0);
+
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET created_at = now() - interval '3 hours'");
+	follow = lane_follow(acquire);
+	g_assert_cmpuint(lane.n_waits, ==, 1);
+	g_assert_cmpuint(follow.settled, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'not_sent'"), ==, 0);
+
+	/* More that wait than one look takes, before one that does not. */
+	many_grabs(fx, 130, FALSE);
+	lane.not_waiting = query_int(fx, "SELECT max(id) FROM music_grab");
+	follow = lane_follow(acquire);
+	g_assert_cmpuint(follow.settled, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 130);
+	g_assert_cmpint(query_int(fx, "SELECT max(id) FROM music_grab WHERE close_reason = 'abandoned'"), ==,
+		lane.not_waiting);
+
+	/* It waits no more: closed as any claim is. */
+	lane.not_waiting = report.grab_id;
+	follow = lane_follow(acquire);
+	g_assert_cmpuint(follow.settled, ==, 1);
+	why = q(fx, "SELECT close_reason FROM music_grab WHERE id = %" G_GINT64_FORMAT, report.grab_id);
+	g_assert_cmpstr(why, ==, "abandoned");
+
+	/* An owner that is not asked (every other): one page, all settled. */
+	follow = (AxisAcquireFollowReport){ 0 };
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
+		g_assert_no_error(error);
+	}
+	g_assert_cmpuint(follow.settled, ==, 100);
+	axis_acquire_free(acquire);
+}
+
+/* While the release is being sent: nobody sends it again or settles it, and
+ * (the album is given up) its grab is closed. */
+static void
+during_send(Fixture *fx)
+{
+	g_autofree gchar *problem = NULL;
+	gint64 grab = query_int(fx, "SELECT max(id) FROM music_grab");
+	AxisAcquireFollowReport follow;
+
+	lane.during = NULL;
+	g_assert_cmpint(lane_send(lane.acquire, lane.album, grab, &problem), ==, AXIS_ACQUIRE_GRAB_IN_FLIGHT);
+	g_assert_nonnull(strstr(problem, "being sent"));
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET created_at = now() - interval '3 hours'");
+	lane.not_waiting = grab;
+	follow = lane_follow(lane.acquire);
+	g_assert_cmpuint(follow.settled, ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'given_up'");
+}
+
+/* A claim sent later, by another job: once, with its outcome recorded then. */
+static void
+test_sent_later(Fixture *fx, gconstpointer data)
+{
+	AxisAcquireOwnerInfo info;
+	AxisAcquireSearchReport report;
+	AxisAcquireFollowReport follow;
+	AxisAcquire *acquire;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *row = NULL;
+	gint64 album;
+	gint64 grab;
+
+	(void)data;
+	lane_begin(fx, &info);
+	album = copperfen(fx);
+	two_flacs(fx);
+	info.sends_later = lane_sends_later;
+	info.claim_waits = lane_claim_waits;
+	acquire = lane_acquire(fx, &info);
+	lane.acquire = acquire;
+	lane.album = album;
+
+	/* One that the module does not send later goes at once. */
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE download_id IS NOT NULL"), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'given_up'");
+	axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'removed', finished_at = now()");
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_event");
+
+	/* Claimed: in flight, with nothing sent and nothing said of a client. */
+	lane.later = TRUE;
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = report.grab_id;
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL AND download_id IS NULL"
+		" AND sent_at IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE '%sent it to%'"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_search WHERE outcome_text LIKE '%when its turn comes%'"),
+		==, 1);
+
+	/* Sent, once.  (The earlier download of the same name, a moment old, is
+	 * its own grab's and not taken for this one's.) */
+	g_assert_cmpint(lane_send(acquire, album, grab, NULL), ==, AXIS_ACQUIRE_GRAB_SENT);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 2);
+	row = q(fx, "SELECT (g.sent_at IS NOT NULL) || d.state || d.module FROM music_grab g JOIN download d ON d.id ="
+		" g.download_id WHERE g.id = %" G_GINT64_FORMAT, grab);
+	g_assert_cmpstr(row, ==, "truequeuedmusic");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'grabbed' AND text LIKE"
+		" '%sent it to Usenet%'"), ==, 1);
+	g_assert_cmpint(lane_send(acquire, album, grab, &problem), ==, AXIS_ACQUIRE_GRAB_IN_FLIGHT);
+	g_assert_nonnull(strstr(problem, "sent already"));
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 2);
+
+	/* The daemon stopped between the sending and the record: the download is
+	 * taken over, and nothing is sent again. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET download_id = NULL, sent_at = NULL WHERE closed_at IS NULL");
+	g_assert_cmpint(lane_send(acquire, album, grab, NULL), ==, AXIS_ACQUIRE_GRAB_SENT);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL AND download_id IS NOT"
+		" NULL"), ==, 1);
+
+	/* A client that refuses it: closed and on the blocklist, as ever. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'given_up' WHERE closed_at IS"
+		" NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'removed', finished_at = now()");
+	report = lane_search(acquire, album);
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_ADD_REFUSED);
+	g_assert_cmpint(lane_send(acquire, album, report.grab_id, NULL), ==, AXIS_ACQUIRE_GRAB_BAD_RELEASE);
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'refused' AND expires_at IS"
+		" NULL"), ==, 1);
+
+	/* Closed while it was being sent: it stays closed, and what was sent is
+	 * removed from its client by the follow-up. */
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'soulseek' WHERE closed_at IS NULL");
+	lane.during = during_send;
+	g_assert_cmpint(lane_send(acquire, album, report.grab_id, NULL), ==, AXIS_ACQUIRE_GRAB_SENT);
+	g_assert_cmpuint(lane.n_added, ==, 1);
+	g_clear_pointer(&row, g_free);
+	row = q(fx, "SELECT close_reason || removal || d.protocol FROM music_grab g JOIN download d ON d.id = g.download_id"
+		" WHERE g.id = %" G_GINT64_FORMAT, report.grab_id);
+	g_assert_cmpstr(row, ==, "given_uppendingsoulseek");
+	follow = lane_follow(acquire);
+	g_assert_cmpuint(follow.removed, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM download WHERE protocol = 'soulseek' AND state = 'removed'"), ==,
+		1);
+
+	/* No such grab, and no such album. */
+	g_assert_cmpint(lane_send(acquire, album, 999999, NULL), ==, AXIS_ACQUIRE_GRAB_IN_FLIGHT);
+	g_assert_cmpint(lane_send(acquire, 999999, grab, NULL), ==, AXIS_ACQUIRE_GRAB_GONE);
+	axis_acquire_free(acquire);
+}
+
+/* A grab of Copperfen Nights whose Soulseek download failed (@sent: after
+ * its client took it), as the downloads layer records it. */
+static gint64
+failed_grab(
+	Fixture     *fx,
+	AxisAcquire *acquire,
+	gint64       album,
+	gboolean     sent
+){
+	AxisAcquireSearchReport report;
+
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_blocklist");
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'given_up', removal = NULL"
+		" WHERE closed_at IS NULL");
+	lane.later = TRUE;
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'soulseek' WHERE closed_at IS NULL");
+	g_assert_cmpint(lane_send(acquire, album, report.grab_id, NULL), ==, AXIS_ACQUIRE_GRAB_SENT);
+	axis_test_db_exec(fx->t->db, sent ?
+		"UPDATE download SET state = 'failed', finished_at = now(), message = 'Made up' WHERE state = 'queued'" :
+		"UPDATE download SET state = 'failed', finished_at = now(), sent_at = NULL WHERE state = 'queued'");
+	return report.grab_id;
+}
+
+static gchar *
+outcome_of(
+	Fixture *fx,
+	gint64   grab
+){
+	return q(fx, "SELECT coalesce(g.close_reason, 'open') || '|' || coalesce((SELECT b.reason || ' ' || CASE WHEN"
+		" b.expires_at IS NULL THEN 'for ever' ELSE 'until' END FROM music_blocklist b), 'none') || '|' || (SELECT"
+		" count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "') FROM music_grab g WHERE g.id = %" G_GINT64_FORMAT,
+		grab);
+}
+
+/* The module says what a failure means, or that it is not to act yet; with
+ * no answer, and for a module that is not asked, it goes as ever. */
+static void
+test_failure_asked(Fixture *fx, gconstpointer data)
+{
+	AxisAcquireOwnerInfo info;
+	AxisAcquireFollowReport follow;
+	AxisAcquire *acquire;
+	gint64 album;
+	gint64 grab;
+	guint i;
+
+	(void)data;
+	lane_begin(fx, &info);
+	album = copperfen(fx);
+	two_flacs(fx);
+	info.sends_later = lane_sends_later;
+	info.claim_waits = lane_claim_waits;
+	info.own_failure = lane_own_failure;
+	acquire = lane_acquire(fx, &info);
+
+	/* Not yet: nothing happens, and it is asked again each time. */
+	grab = failed_grab(fx, acquire, album, TRUE);
+	lane.answer.answer = AXIS_ACQUIRE_ANSWER_NOT_YET;
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *now = NULL;
+
+		follow = lane_follow(acquire);
+		g_assert_cmpuint(follow.failed, ==, 0);
+		now = outcome_of(fx, grab);
+		g_assert_cmpstr(now, ==, "open|none|0");
+	}
+	g_assert_cmpuint(lane.n_problems, ==, 2);
+	g_assert_cmpint(lane.problem.grab_id, ==, grab);
+	g_assert_cmpint(lane.problem.owner_id, ==, album);
+	g_assert_cmpint(lane.problem.download_id, >, 0);
+	g_assert_cmpint(lane.problem.protocol, ==, AXIS_DOWNLOAD_SOULSEEK);
+	g_assert_cmpstr(lane.state, ==, "failed");
+	g_assert_false(lane.problem.not_sent);
+
+	/* An answer: each of its parts. */
+	{
+		static const struct {
+			gboolean block;
+			const gchar *reason;
+			gint64 in_s;
+			gboolean retry;
+			gboolean sent;
+			const gchar *outcome;
+		} cases[] = {
+			{ FALSE, NULL, 0, FALSE, TRUE, "failed|none|0" },
+			{ FALSE, NULL, 0, TRUE, TRUE, "failed|none|1" },
+			{ TRUE, NULL, 0, TRUE, TRUE, "failed|failed for ever|1" },
+			{ TRUE, "stalled", 86400, FALSE, TRUE, "failed|stalled until|0" },
+			{ TRUE, NULL, 86400, TRUE, FALSE, "not_taken|not_taken until|1" },
+			{ FALSE, NULL, 0, FALSE, FALSE, "not_taken|none|0" },
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+			g_autofree gchar *now = NULL;
+			g_autofree gchar *text = NULL;
+
+			lane.answer.answer = AXIS_ACQUIRE_ANSWER_NOT_YET;
+			grab = failed_grab(fx, acquire, album, cases[i].sent);
+			memset(&lane.answer, 0, sizeof(lane.answer));
+			lane.answer.answer = AXIS_ACQUIRE_ANSWER_GIVEN;
+			lane.answer.block = cases[i].block;
+			lane.answer.reason = cases[i].reason;
+			lane.answer.until_us = cases[i].in_s > 0 ? g_get_real_time() + cases[i].in_s * G_USEC_PER_SEC : 0;
+			lane.answer.retry = cases[i].retry;
+			lane.text = "The peer went away.";
+			follow = lane_follow(acquire);
+			g_assert_cmpuint(follow.failed, ==, 1);
+			g_assert_true(lane.problem.not_sent == !cases[i].sent);
+			now = outcome_of(fx, grab);
+			g_assert_cmpstr(now, ==, cases[i].outcome);
+			text = q(fx, "SELECT close_text FROM music_grab WHERE id = %" G_GINT64_FORMAT, grab);
+			g_assert_cmpstr(text, ==, "The peer went away.");
+		}
+	}
+
+	/* No answer, and a module that is not asked: as ever, never an end. */
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *text = NULL;
+		g_autoptr(GError) error = NULL;
+
+		grab = failed_grab(fx, acquire, album, TRUE);
+		memset(&lane.answer, 0, sizeof(lane.answer));
+		lane.text = NULL;
+		lane.n_problems = 0;
+		if (i == 0) {
+			lane_follow(acquire);
+		} else {
+			g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
+			g_assert_no_error(error);
+		}
+		g_assert_cmpuint(lane.n_problems, ==, i == 0 ? 1 : 0);
+		now = outcome_of(fx, grab);
+		g_assert_cmpstr(now, ==, "failed|failed for ever|1");
+		text = q(fx, "SELECT close_text FROM music_grab WHERE id = %" G_GINT64_FORMAT, grab);
+		g_assert_nonnull(strstr(text, "The download failed at Lane"));
+	}
+
+	/* More that are not to be acted on yet than one look takes. */
+	many_grabs(fx, 210, TRUE);
+	lane.only = query_int(fx, "SELECT max(id) FROM music_grab");
+	lane.answer.answer = AXIS_ACQUIRE_ANSWER_GIVEN;
+	follow = lane_follow(acquire);
+	g_assert_cmpuint(follow.failed, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 209);
+	axis_acquire_free(acquire);
+}
+
+/* The keys that stand in the album's way, in order, as a search reads them. */
+static gchar *
+keys_of(
+	Fixture     *fx,
+	AxisAcquire *acquire,
+	gint64       album
+){
+	g_autoptr(GPtrArray) keys = NULL;
+	g_autoptr(GPtrArray) blocks = NULL;
+	g_autoptr(GError) error = NULL;
+	GString *all = g_string_new(NULL);
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	guint i;
+
+	g_assert_true(axis_acquire_store_block_keys(acquire, conn, album, &keys, &error));
+	g_assert_true(axis_acquire_store_blocklist(acquire, conn, album, &blocks, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	/* The album's page lists the same. */
+	g_assert_cmpuint(keys->len, ==, blocks->len);
+	for (i = 0; i < keys->len; i++)
+		g_string_append_printf(all, "%s%s", i > 0 ? " " : "", ((AxisAcquireBlockKey *)g_ptr_array_index(keys, i))->key);
+	return g_string_free(all, FALSE);
+}
+
+static void
+block(
+	Fixture     *fx,
+	AxisAcquire *acquire,
+	gint64       album,
+	const gchar *name_key,
+	const gchar *reason,
+	gint64       in_s
+){
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	gint64 until = in_s != 0 ? g_get_real_time() + in_s * G_USEC_PER_SEC : 0;
+
+	g_assert_true(in_s != 0 ? axis_acquire_store_block_until(acquire, conn, album, name_key, NULL, "Made up", "Tidepool",
+		reason, "Made up words.", 0, NULL, until, &error) : axis_acquire_store_block(acquire, conn, album, name_key,
+		NULL, "Made up", "Tidepool", reason, "Made up words.", 0, NULL, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+}
+
+#define PEER_KEY "soulseek:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/* An entry with an end counts until then; one that lasts longer takes its
+ * place, and nothing that has no end is ever given one. */
+static void
+test_blocklist_ends(Fixture *fx, gconstpointer data)
+{
+	AxisAcquireOwnerInfo info;
+	AxisAcquire *acquire;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	lane_begin(fx, &info);
+	album = copperfen(fx);
+	acquire = lane_acquire(fx, &info);
+
+	block(fx, acquire, album, PEER_KEY, "failed", 86400);
+	block(fx, acquire, album, "1:2:made up", "failed", -60);
+	block(fx, acquire, album, "1:2:for ever", "failed", 0);
+	{
+		g_autofree gchar *keys = keys_of(fx, acquire, album);
+
+		/* A folder's key is its own; the past one counts for nothing. */
+		g_assert_cmpstr(keys, ==, PEER_KEY " name:1:2:for ever");
+	}
+	/* Sooner changes nothing, later does, and the one that has passed counts
+	 * again when it is blocked again. */
+	block(fx, acquire, album, PEER_KEY, "stalled", 3600);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'failed' AND key LIKE"
+		" 'soulseek:%' AND expires_at > now() + interval '20 hours'"), ==, 1);
+	block(fx, acquire, album, PEER_KEY, "stalled", 7 * 86400);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'stalled' AND key LIKE"
+		" 'soulseek:%' AND expires_at > now() + interval '6 days'"), ==, 1);
+	block(fx, acquire, album, "1:2:made up", "failed", 3600);
+	block(fx, acquire, album, "1:2:for ever", "stalled", 3600);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'failed' AND key ="
+		" 'name:1:2:for ever' AND expires_at IS NULL"), ==, 1);
+	{
+		g_autofree gchar *keys = keys_of(fx, acquire, album);
+
+		g_assert_cmpstr(keys, ==, PEER_KEY " name:1:2:made up name:1:2:for ever");
+	}
+	/* A person's has no end, and keeps none. */
+	block(fx, acquire, album, PEER_KEY, AXIS_ACQUIRE_BLOCK_PERSON, 0);
+	block(fx, acquire, album, PEER_KEY, "failed", 3600);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'blocked' AND key LIKE"
+		" 'soulseek:%' AND expires_at IS NULL"), ==, 1);
+	axis_acquire_free(acquire);
+
+	/* An owner whose table has no end (films, series and books): every row
+	 * counts, and the first entry of a key stays. */
+	info.blocks_end = FALSE;
+	acquire = lane_acquire(fx, &info);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_blocklist");
+	for (i = 0; i < 2; i++)
+		block(fx, acquire, album, "1:2:made up", i == 0 ? "failed" : "stalled", 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_blocklist SET expires_at = now() - interval '1 day'");
+	{
+		g_autofree gchar *keys = keys_of(fx, acquire, album);
+
+		g_assert_cmpstr(keys, ==, "name:1:2:made up");
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'failed'"), ==, 1);
+	block(fx, acquire, album, "1:2:made up", AXIS_ACQUIRE_BLOCK_PERSON, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'blocked' AND reason_text LIKE"
+		" '%Before: Made up words.'"), ==, 1);
+	axis_acquire_free(acquire);
+}
+
+/* A household whose only client takes Soulseek's releases is searched for, in
+ * Music alone; and the order of sources holds Soulseek when it names it. */
+static void
+test_soulseek_only_client(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *items = nzb_item(FLAC, "f1", 1, 3040, FLAC_BYTES);
+	g_autofree gchar *feed = axis_test_newznab_feed(items, 0, 0, 0, 0);
+	g_autofree gchar *text = NULL;
+	AxisAcquireKindOrder order;
+	AxisAcquireOwnerInfo info;
+	AxisAcquireSearchReport report;
+	AxisAcquire *acquire;
+	gint64 album;
+	guint asked;
+
+	(void)data;
+	album = copperfen(fx);
+	fx->nzb = axis_test_newznab_new(NZB_KEY, FALSE, "");
+	axis_test_newznab_set_search(fx->nzb, NULL, feed);
+	add_source(fx, fx->nzb, AXIS_INDEXER_NEWZNAB_NAME, "NewsOwl", NZB_KEY);
+	asked = axis_test_newznab_n_searches(fx->nzb);	/* (by the test of the source) */
+
+	/* No client at all: nobody is asked. */
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "no_client");
+	g_assert_false(report.answered);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, asked);
+
+	/* One for Soulseek: the indexers are asked, and what they have cannot be
+	 * sent anywhere. */
+	lane_begin(fx, &info);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "no_client");
+	g_assert_true(report.answered);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, asked + 1);
+	text = q(fx, "SELECT outcome_text FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_nonnull(strstr(text, "no usable download client takes it: set up or switch on a client for Usenet"));
+	g_assert_cmpuint(lane.n_added, ==, 0);
+
+	/* An owner that takes none of its releases has no client, as before. */
+	info.takes_soulseek = FALSE;
+	acquire = lane_acquire(fx, &info);
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "no_client");
+	g_assert_false(report.answered);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, asked + 1);
+	axis_acquire_free(acquire);
+
+	/* Switched off: no client for Music either. */
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET enabled = false");
+	report = search(fx, album, "scheduled");
+	g_assert_false(report.answered);
+
+	g_assert_true(axis_acquire_kind_order_read("usenet-torrent", &order));
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_USENET), ==, 3);
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_DIRECT), ==, 1);
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_SOULSEEK), ==, 0);
+	g_assert_true(axis_acquire_kind_order_read("soulseek-torrent", &order));
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_SOULSEEK), >,
+		axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_TORRENT));
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_TORRENT), >,
+		axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_USENET));
+	g_assert_true(axis_acquire_kind_order_read("usenet-torrent-direct-soulseek", &order));
+	g_assert_cmpuint(axis_acquire_kind_order_rank(&order, AXIS_DOWNLOAD_SOULSEEK), ==, 1);
+	g_assert_false(axis_acquire_kind_order_read("soulseek-soulseek", &order));
+}
+
+static gchar *
+search_job(Fixture *fx)
+{
+	return q(fx, "SELECT string_agg(state || '|' || priority || '|' || (payload->>'cause') || '|' ||"
+		" coalesce(payload->>'user', '-') || '|' || (payload->>'album' IS NOT NULL), ' ' ORDER BY id) FROM job"
+		" WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'");
+}
+
+static void
+ask(
+	Fixture     *fx,
+	gint64       album,
+	gboolean     list,
+	const gchar *user
+){
+	AxisMusicAsked asked = AXIS_MUSIC_ASKED_RECENT;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_music_ask_search(fx->music, album, list, user, &asked, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(asked, !=, AXIS_MUSIC_ASKED_RECENT);
+}
+
+/* Search now while the schedule's search of the album is queued: that one
+ * becomes the person's.  One that runs, and another person's, stay. */
+static void
+test_now_over_scheduled(Fixture *fx, gconstpointer data)
+{
+	AxisMusicScheduleReport schedule;
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	album = copperfen(fx);
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *queued = NULL;
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *later = NULL;
+
+		axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'");
+		axis_test_db_exec(fx->t->db, "UPDATE music_album SET next_search_at = NULL");
+		g_assert_true(axis_music_run_schedule(fx->music, &schedule, &error));
+		g_assert_no_error(error);
+		queued = search_job(fx);
+		g_assert_cmpstr(queued, ==, "queued|0|scheduled|-|true");
+		if (i == 1) {
+			/* It runs: what it began as it ends as. */
+			axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'running', lease_token = gen_random_uuid(),"
+				" lease_expires_at = now() + interval '1 hour', worker_id = 'w', started_at = now(), heartbeat_at = now(),"
+				" attempts = 1 WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'");
+			ask(fx, album, FALSE, "alma");
+			now = search_job(fx);
+			g_assert_cmpstr(now, ==, "running|0|scheduled|-|true");
+			break;
+		}
+		ask(fx, album, FALSE, "alma");
+		now = search_job(fx);
+		g_assert_cmpstr(now, ==, "queued|10|manual|alma|true");
+		ask(fx, album, FALSE, "bruno");
+		later = search_job(fx);
+		g_assert_cmpstr(later, ==, now);
+		/* Search by hand is a job of its own. */
+		ask(fx, album, TRUE, "bruno");
+		g_free(later);
+		later = search_job(fx);
+		g_assert_cmpstr(later, ==, "queued|10|manual|alma|true queued|10|list|bruno|true");
+	}
+}
+
+/* Each condition under which an album is searched for, asked from elsewhere:
+ * the answer is the one that a search itself goes by. */
+static void
+test_still_needed(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		const gchar *set;
+		const gchar *reset;
+		const gchar *why;
+		gboolean     hand;	/* also for a person's own look */
+	} cases[] = {
+		{ "UPDATE music_album SET get_missing = false", "UPDATE music_album SET get_missing = true",
+		  "Get this album is off for it", FALSE },
+		{ "UPDATE meta_title SET release_date = current_date + 30 WHERE kind = 'album'",
+		  "UPDATE meta_title SET release_date = NULL WHERE kind = 'album'", "it is not out yet", FALSE },
+		{ "INSERT INTO music_grab (album_id, release_name, protocol, name_key) SELECT id, 'Made up', 'usenet', 'made up'"
+		  " FROM music_album", "DELETE FROM music_grab", "a grab of it is in flight", FALSE },
+		{ "UPDATE music_album SET root_id = NULL", "UPDATE music_album SET root_id = (SELECT id FROM library_root)",
+		  "it has no Music folder: choose one under Album settings on its page", TRUE },
+	};
+	g_autoptr(GError) error = NULL;
+	const gchar *why = NULL;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	album = copperfen(fx);
+	g_assert_true(axis_music_still_needed(fx->music, album, FALSE, &why, &error));
+	g_assert_no_error(error);
+	g_assert_null(why);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		AxisAcquireSearchReport report;
+
+		axis_test_db_exec(fx->t->db, cases[i].set);
+		g_assert_true(axis_music_still_needed(fx->music, album, FALSE, &why, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(why, ==, cases[i].why);
+		report = search(fx, album, "scheduled");
+		g_assert_cmpstr(report.skipped, ==, cases[i].why);
+		g_assert_true(axis_music_still_needed(fx->music, album, TRUE, &why, &error));
+		g_assert_cmpstr(why, ==, cases[i].hand ? cases[i].why : NULL);
+		axis_test_db_exec(fx->t->db, cases[i].reset);
+		g_assert_true(axis_music_still_needed(fx->music, album, FALSE, &why, &error));
+		g_assert_null(why);
+	}
+	g_assert_true(axis_music_still_needed(fx->music, 999999, FALSE, &why, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(why, ==, "the album was removed");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1778,6 +2624,13 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/grab/blocklisted-passed-over", Fixture, NULL, test_blocklisted_passed_over);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/by-hand-in-flight", Fixture, NULL, test_hand_grab_in_flight);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/switched-off-meanwhile", Fixture, NULL, test_switched_off_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/claim-waits", Fixture, NULL, test_claim_waits);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/sent-later", Fixture, NULL, test_sent_later);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/failure-asked", Fixture, NULL, test_failure_asked);
+	AXIS_TEST_ADD_DB_CASE("/music/blocklist/ends", Fixture, NULL, test_blocklist_ends);
+	AXIS_TEST_ADD_DB_CASE("/music/search/soulseek-only-client", Fixture, NULL, test_soulseek_only_client);
+	AXIS_TEST_ADD_DB_CASE("/music/search/now-over-scheduled", Fixture, NULL, test_now_over_scheduled);
+	AXIS_TEST_ADD_DB_CASE("/music/search/still-needed", Fixture, NULL, test_still_needed);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/off-by-default", Fixture, NULL, test_fix_off_by_default);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/groups", Fixture, NULL, test_fix_groups);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-rows", Fixture, NULL, test_fix_plan_rows);

@@ -221,6 +221,33 @@ test_words_artists(void)
 
 /* ── Formats ────────────────────────────────────────────────────── */
 
+/* The one place of the two figures, at each side of both. */
+static void
+test_mp3_class(void)
+{
+	static const struct {
+		gint64           bits_per_s;
+		AxisMusicFormat  format;
+		const gchar     *word;
+	} cases[] = {
+		{ 320000, AXIS_MUSIC_FORMAT_MP3_320, "MP3 320" },
+		{ 310000, AXIS_MUSIC_FORMAT_MP3_320, "MP3 320" },
+		{ 309999, AXIS_MUSIC_FORMAT_MP3_V0, "MP3 V0" },
+		{ 309000, AXIS_MUSIC_FORMAT_MP3_V0, "MP3 V0" },
+		{ 220000, AXIS_MUSIC_FORMAT_MP3_V0, "MP3 V0" },
+		{ 219999, AXIS_MUSIC_FORMAT_MP3, "MP3" },
+		{ 219000, AXIS_MUSIC_FORMAT_MP3, "MP3" },
+		{ 0, AXIS_MUSIC_FORMAT_MP3, "MP3" },
+		{ -1, AXIS_MUSIC_FORMAT_MP3, "MP3" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_assert_cmpint(axis_music_mp3_class(cases[i].bits_per_s), ==, cases[i].format);
+		g_assert_cmpstr(axis_music_format_name(axis_music_mp3_class(cases[i].bits_per_s)), ==, cases[i].word);
+	}
+}
+
 static void
 test_format_names(void)
 {
@@ -3353,6 +3380,7 @@ main(int argc, char **argv)
 	g_test_add_func("/music/words/titles-same", test_words_titles_same);
 	g_test_add_func("/music/words/artists", test_words_artists);
 	g_test_add_func("/music/format/names", test_format_names);
+	g_test_add_func("/music/format/mp3-class", test_mp3_class);
 	g_test_add_func("/music/format/rules-read", test_rules_read);
 	g_test_add_func("/music/format/kept-and-words", test_kept_and_words);
 	g_test_add_func("/music/profile/flac-before-mp3", test_profile_flac_before_mp3);

@@ -809,6 +809,66 @@ test_complete(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"), ==, 0);
 }
 
+static gchar *
+lane_folder(const AxisDownloadKindInfo *self, const gchar *client_ref)
+{
+	return g_strdup(FLAC);
+}
+
+/*
+ * A download of the protocol soulseek is filed as a Usenet one is: its songs
+ * are moved, it is removed from its client, and its folder, which a client of
+ * this kind deletes nothing of, is removed by Axis with what was left in it.
+ */
+static void
+test_soulseek_folder(Fixture *fx, gconstpointer data)
+{
+	static AxisDownloadKindInfo kind;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *beside = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *removal = NULL;
+	gint64 album;
+	gint64 made;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	kind = *axis_test_download_kind(AXIS_DOWNLOAD_USENET);
+	kind.name = "testlane";
+	kind.label = "Test lane";
+	kind.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	kind.folder_name = lane_folder;
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &kind, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'testlane', downloads_folder = '/data',"
+		" category = 'downloads'");
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	beside = download_dir(fx, "another");
+	make_tracks(fx, dir, tagged, 1, 12);
+	axis_test_write_named(dir, "notes.txt", "made up");
+	g_assert_cmpint(g_mkdir_with_parents(beside, 0755), ==, 0);
+	made = download(fx, album, FLAC);
+	/* (In the client's category, which is the folder's parent here.) */
+	axis_test_download_fake_put(fx->fake, "music-ref-1", FLAC, "downloads", NULL, "completed", 1000, 1000,
+		"/data/downloads/" FLAC, NULL);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET protocol = 'soulseek'");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'soulseek'");
+	id = import_of(fx, made);
+	said = run(fx, id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	removal = q(fx, "SELECT protocol || ' ' || client_removal || ' ' || coalesce(folder_removal, '-') || ' ' ||"
+		" coalesce(client_removal_text, '-') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(removal, ==, "soulseek done - The job was removed from its client.");
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 1);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(beside, G_FILE_TEST_IS_DIR));
+}
+
 /*
  * Spec (music): A stale recording id.  Twelve FLAC files with the tagger's
  * tags, one of which (track 5) carries a recording id that MusicBrainz no
@@ -7713,6 +7773,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
 	AXIS_TEST_ADD_DB_CASE("/music/import/two-stranded", Fixture, NULL, test_two_stranded);
+	AXIS_TEST_ADD_DB_CASE("/music/import/soulseek-folder", Fixture, NULL, test_soulseek_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
 	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);

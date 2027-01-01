@@ -32,6 +32,7 @@
 #include "axis-test-storage.h"
 #include "download/axis-download.h"
 #include "download/axis-download-bencode.h"
+#include "download/axis-download-private.h"
 
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
 #define MAGNET_HASH "0123456789abcdef0123456789abcdef01234567"
@@ -1405,6 +1406,1010 @@ test_bencode(void)
 	g_assert_false(axis_bencode_valid((const guint8 *)"i12", 3));
 }
 
+/* ── A kind that Axis names its downloads for (stage 8 of Music) ── */
+
+/*
+ * "testpeers", a kind for these tests alone: a client with GET, PUT and
+ * DELETE, whose downloads Axis names itself and which deletes no files, the
+ * way slskd's are.  "testplain" is the same client read by a kind that asks
+ * for none of it, as every other kind is: what it does is what it always was.
+ *
+ *   GET    /list          lines "ref|name|category|state"
+ *   POST   /batch         "ref|name|category": takes it
+ *   PUT    /batch/REF
+ *   DELETE /batch/REF     204, or 404 when it has none
+ *   GET    /state
+ */
+#define PEERS_KEY "peers-key-5f0b7c2e91"
+
+typedef struct
+{
+	AxisTestPlex *server;
+	GMutex        lock;
+	GPtrArray    *lines;	/* utf8 */
+	gboolean      batch_hangs;
+	gboolean      keeps_none;	/* with batch_hangs: the release was not taken */
+	gboolean      list_hangs;
+	guint         batch_ms;	/* how long it takes to answer one, and the list */
+	guint         list_ms;
+	guint         status;	/* 0, or what it answers everything with */
+	const gchar  *words;
+	gint64        client_id;
+	gint64        plain_id;
+} Peers;
+
+/* What the kind saw (one test at a time). */
+static guint    seen_limit_ms;
+static gchar   *seen_refs;
+static gchar   *seen_words;
+static gint     seen_code;
+static gboolean seen_put;
+static gboolean seen_state_after;
+static gboolean other_ref;	/* it answers with an identifier of its own */
+
+static void
+peers_answer(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	Peers *p = user_data;
+	g_autofree gchar *text = g_strndup(g_bytes_get_data(request->body, NULL), g_bytes_get_size(request->body));
+	gboolean batch = strcmp(request->path, "/batch") == 0;
+	gboolean list = strcmp(request->path, "/list") == 0;
+	guint wait_ms;
+	guint i;
+
+	g_mutex_lock(&p->lock);
+	wait_ms = batch ? p->batch_ms : list ? p->list_ms : 0;
+	answer->status = p->status != 0 ? p->status : 200;
+	answer->content_type = g_strdup("text/plain");
+	if (p->status != 0) {
+		answer->body = g_bytes_new(p->words != NULL ? p->words : "", p->words != NULL ? strlen(p->words) : 0);
+	} else if (batch) {
+		answer->hang = p->batch_hangs;
+		if (!p->keeps_none)
+			g_ptr_array_add(p->lines, g_strdup_printf("%s|queued", text));
+	} else if (list) {
+		g_autoptr(GString) all = g_string_new(NULL);
+
+		answer->hang = p->list_hangs;
+		for (i = 0; i < p->lines->len; i++)
+			g_string_append_printf(all, "%s\n", (const gchar *)g_ptr_array_index(p->lines, i));
+		answer->body = g_bytes_new(all->str, all->len);
+	} else if (strcmp(request->method, "DELETE") == 0) {
+		const gchar *ref = request->path + strlen("/batch/");
+
+		answer->status = 404;
+		for (i = 0; i < p->lines->len; i++) {
+			if (g_str_has_prefix(g_ptr_array_index(p->lines, i), ref)) {
+				g_ptr_array_remove_index(p->lines, i);
+				answer->status = 204;
+				break;
+			}
+		}
+	}
+	g_mutex_unlock(&p->lock);
+	if (wait_ms > 0)
+		g_usleep((gulong)wait_ms * 1000);
+}
+
+static const gchar *const *
+peers_headers(
+	AxisDownloadConn  *conn,
+	const gchar       *headers[3]
+){
+	headers[0] = "X-API-Key";
+	headers[1] = axis_download_conn_get_secret(conn);
+	headers[2] = NULL;
+	return headers;
+}
+
+static void
+peers_note(
+	AxisDownloadConn *conn,
+	const GError     *failure
+){
+	seen_code = failure != NULL ? failure->code : -1;
+	g_free(seen_words);
+	seen_words = g_strdup(axis_download_conn_get_last_words(conn));
+}
+
+static gboolean
+peers_test(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const gchar                 *category,
+	AxisDownloadTestResult      *result,
+	GError                     **error
+){
+	g_autoptr(GBytes) answer = NULL;
+	const gchar *headers[3];
+	GError *local = NULL;
+	gboolean ok = axis_download_conn_get(conn, "/state", peers_headers(conn, headers), &answer, &local);
+
+	peers_note(conn, local);
+	if (ok)
+		result->version = g_strdup("Test peers 1.0");
+	else
+		g_propagate_error(error, local);
+	return ok;
+}
+
+static gchar *
+peers_ref_of(
+	const AxisDownloadKindInfo  *self,
+	const AxisDownloadRelease   *release,
+	GError                     **error
+){
+	g_autofree gchar *sum = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, release->file);
+
+	return g_strndup(sum, 16);
+}
+
+static gboolean
+peers_add(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const AxisDownloadRelease   *release,
+	const gchar                 *category,
+	AxisDownloadPriority         priority,
+	gchar                      **client_ref,
+	GError                     **error
+){
+	g_autofree gchar *ref = peers_ref_of(self, release, NULL);
+	g_autofree gchar *text = g_strdup_printf("%s|%s|%s", ref, release->name, category);
+	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
+	g_autoptr(GBytes) answer = NULL;
+	g_autoptr(GBytes) state = NULL;
+	const gchar *headers[3];
+	GError *local = NULL;
+	gboolean ok;
+
+	peers_headers(conn, headers);
+	ok = self->rest_api ? axis_download_conn_post_within(conn, "/batch", "text/plain", body, headers, seen_limit_ms,
+		&answer, &local) : axis_download_conn_post(conn, "/batch", "text/plain", body, headers, &answer, &local);
+	peers_note(conn, local);
+	if (ok)
+		*client_ref = other_ref ? g_strdup("its-own") : g_steal_pointer(&ref);
+	else
+		g_propagate_error(error, local);
+	/* The connection is good after a call with a limit of its own. */
+	if (self->rest_api)
+		seen_state_after = axis_download_conn_get(conn, "/state", headers, &state, NULL);
+	return ok;
+}
+
+static gboolean
+peers_list(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const gchar                 *category,
+	GPtrArray                  **items,
+	GError                     **error
+){
+	g_autoptr(GPtrArray) refs = NULL;
+	g_autoptr(GString) known = g_string_new(NULL);
+	g_autoptr(GBytes) answer = NULL;
+	g_autofree gchar *text = NULL;
+	g_auto(GStrv) lines = NULL;
+	const gchar *headers[3];
+	guint i;
+
+	if (self->ref_of != NULL) {
+		if (!axis_download_conn_get_refs(conn, &refs, error))
+			return FALSE;
+		for (i = 0; i < refs->len; i++) {
+			const AxisDownloadKnownRef *ref = g_ptr_array_index(refs, i);
+
+			g_string_append_printf(known, "%s:%s ", ref->client_ref, axis_download_state_to_string(ref->state));
+		}
+		g_free(seen_refs);
+		seen_refs = g_strdup(known->str);
+	}
+	if (!axis_download_conn_get(conn, "/list", peers_headers(conn, headers), &answer, error))
+		return FALSE;
+	/* (An empty body has no data at all.) */
+	text = g_bytes_get_size(answer) > 0 ? g_strndup(g_bytes_get_data(answer, NULL), g_bytes_get_size(answer)) :
+		g_strdup("");
+	lines = g_strsplit(text, "\n", -1);
+	*items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_download_item_free);
+	for (i = 0; lines[i] != NULL && lines[i][0] != '\0'; i++) {
+		g_auto(GStrv) parts = g_strsplit(lines[i], "|", 4);
+		AxisDownloadItem *item = axis_download_item_new();
+
+		g_assert_cmpuint(g_strv_length(parts), ==, 4);
+		item->client_ref = g_strdup(parts[0]);
+		item->name = g_strdup(parts[1]);
+		item->category = g_strdup(parts[2]);
+		item->state = strcmp(parts[3], "completed") == 0 ? AXIS_DOWNLOAD_ITEM_COMPLETED : AXIS_DOWNLOAD_ITEM_QUEUED;
+		if (item->state == AXIS_DOWNLOAD_ITEM_COMPLETED)
+			item->path = g_strdup_printf("/peers/%s/%s", parts[2], parts[0]);
+		g_ptr_array_add(*items, item);
+	}
+	return TRUE;
+}
+
+static gboolean
+peers_remove(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const gchar                 *client_ref,
+	gboolean                     delete_data,
+	GError                     **error
+){
+	g_autofree gchar *path = g_strdup_printf("/batch/%s", client_ref);
+	g_autoptr(GBytes) body = g_bytes_new_static("x", 1);
+	g_autoptr(GBytes) put = NULL;
+	g_autoptr(GBytes) answer = NULL;
+	const gchar *headers[3];
+
+	peers_headers(conn, headers);
+	seen_put = axis_download_conn_put(conn, path, "text/plain", body, headers, &put, NULL);
+	if (axis_download_conn_delete(conn, path, headers, &answer, error))
+		return TRUE;
+	if (axis_download_conn_get_last_status(conn) == 404) {
+		g_clear_error(error);
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE, "the client has no such batch");
+	}
+	return FALSE;
+}
+
+static gchar *
+peers_folder_name(
+	const AxisDownloadKindInfo *self,
+	const gchar                *client_ref
+){
+	return g_strdup(client_ref);
+}
+
+static const AxisDownloadKindInfo peers_kind = {
+	"testpeers", "Test peers", AXIS_DOWNLOAD_SOULSEEK, "API key", "Folder", NULL,
+	peers_test, peers_add, peers_list, peers_remove, NULL, NULL, NULL, NULL, FALSE, NULL, NULL, FALSE,
+	TRUE, peers_ref_of, 600, TRUE, peers_folder_name
+};
+
+static const AxisDownloadKindInfo plain_kind = {
+	"testplain", "Test plain", AXIS_DOWNLOAD_USENET, "API key", "Category", NULL,
+	peers_test, peers_add, peers_list, peers_remove, NULL, NULL, NULL, NULL, FALSE, NULL, NULL, FALSE,
+	FALSE, NULL, 0, FALSE, NULL
+};
+
+/* The layer of the fixture with both kinds, each request limited to @ms. */
+static void
+peers_layer(
+	Fixture *fx,
+	guint    ms
+){
+	AxisDownloadTuning tuning;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &peers_kind, &error));
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &plain_kind, &error));
+	g_assert_no_error(error);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = ms;
+	axis_downloads_set_tuning(fx->downloads, &tuning);
+}
+
+static void
+peers_begin(
+	Fixture *fx,
+	Peers   *p,
+	guint    ms
+){
+	g_autofree gchar *base = NULL;
+
+	memset(p, 0, sizeof(*p));
+	g_mutex_init(&p->lock);
+	p->lines = g_ptr_array_new_with_free_func(g_free);
+	p->server = axis_test_plex_new();
+	axis_test_plex_set_handler(p->server, peers_answer, p);
+	base = axis_test_plex_base(p->server);
+	peers_layer(fx, ms);
+	p->client_id = add_client(fx, "Peers", "testpeers", base, PEERS_KEY);
+	p->plain_id = add_client(fx, "Plain", "testplain", base, PEERS_KEY);
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET downloads_folder = '/peers' WHERE kind = 'testpeers'");
+	seen_limit_ms = 1000;
+	g_clear_pointer(&seen_refs, g_free);
+	g_clear_pointer(&seen_words, g_free);
+	seen_code = -1;
+	seen_put = FALSE;
+	seen_state_after = FALSE;
+	other_ref = FALSE;
+}
+
+static void
+peers_end(
+	Fixture *fx,
+	Peers   *p
+){
+	/* The layer first: it has connections to the server. */
+	axis_downloads_unref(fx->downloads);
+	fx->downloads = layer_new(fx);
+	axis_test_plex_free(p->server);
+	g_ptr_array_unref(p->lines);
+	g_mutex_clear(&p->lock);
+	g_clear_pointer(&seen_refs, g_free);
+	g_clear_pointer(&seen_words, g_free);
+}
+
+/* Sends the release @name to the client of one of the two kinds; the error's
+ * code, or -1. */
+static gint
+peers_send(
+	Fixture     *fx,
+	gboolean     plain,
+	const gchar *name,
+	gint64      *id
+){
+	g_autoptr(GBytes) file = g_bytes_new(name, strlen(name));
+	AxisDownloadRequest request;
+	g_autoptr(GError) error = NULL;
+
+	memset(&request, 0, sizeof(request));
+	request.protocol = plain ? AXIS_DOWNLOAD_USENET : AXIS_DOWNLOAD_SOULSEEK;
+	request.file = file;
+	request.release_name = name;
+	request.module = plain ? "books" : "music";
+	if (axis_downloads_add(fx->downloads, &request, id, &error)) {
+		g_assert_no_error(error);
+		return -1;
+	}
+	g_assert_true(error->domain == AXIS_DOWNLOAD_ERROR);
+	return error->code;
+}
+
+static AxisDownloadPollReport
+peers_poll(
+	Fixture *fx,
+	gint64   client_id
+){
+	AxisDownloadPollReport report;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_downloads_poll_client(fx->downloads, client_id, NULL, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+/* Task 10.19: the protocol in every table that holds it, and no other word;
+ * the folder of a client and the end of a block. */
+static void
+test_protocol_soulseek(Fixture *fx, gconstpointer data)
+{
+	AxisDownloadProtocol protocol = AXIS_DOWNLOAD_USENET;
+
+	g_assert_true(axis_download_protocol_from_string("soulseek", &protocol));
+	g_assert_cmpint(protocol, ==, AXIS_DOWNLOAD_SOULSEEK);
+	g_assert_cmpstr(axis_download_protocol_to_string(AXIS_DOWNLOAD_SOULSEEK), ==, "soulseek");
+	g_assert_cmpstr(axis_download_protocol_label(AXIS_DOWNLOAD_SOULSEEK), ==, "Soulseek");
+	g_assert_false(axis_download_protocol_is_builtin(AXIS_DOWNLOAD_SOULSEEK));
+	assert_q(fx, "4", "SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND convalidated"
+		" AND conname IN ('download_protocol', 'import_protocol', 'music_grab_form', 'music_candidate_form')"
+		" AND pg_get_constraintdef(oid) LIKE '%''soulseek''%' AND pg_get_constraintdef(oid) LIKE '%''usenet''%'"
+		" AND pg_get_constraintdef(oid) LIKE '%''torrent''%'");
+	/* Music's alone: no other module's releases are of it. */
+	assert_q(fx, "0", "SELECT count(*) FROM pg_constraint c WHERE contype = 'c'"
+		" AND pg_get_constraintdef(oid) LIKE '%''soulseek''%' AND conrelid::regclass::text NOT IN"
+		" ('download', 'import', 'music_grab', 'music_candidate')");
+	assert_q(fx, "1", "SELECT count(*) FROM pg_constraint WHERE conname = 'music_blocklist_form'"
+		" AND pg_get_constraintdef(oid) LIKE '%^soulseek:[0-9a-f]{64}$%'"
+		" AND pg_get_constraintdef(oid) LIKE '%^hash:[0-9a-f]{40}$%'");
+	assert_q(fx, "YES timestamp with time zone", "SELECT is_nullable || ' ' || data_type FROM"
+		" information_schema.columns WHERE table_name = 'music_blocklist' AND column_name = 'expires_at'");
+	/* Every client there is keeps none. */
+	assert_q(fx, "1", "SELECT count(*) FROM download_client WHERE downloads_folder IS NULL");
+}
+
+/* A call with a limit of its own takes longer than the layer's; any other
+ * call, and every call of another kind, has the layer's. */
+static void
+test_conn_own_time_limit(Fixture *fx, gconstpointer data)
+{
+	AxisDownloadPollReport report;
+	gint64 id = 0;
+	Peers p;
+
+	peers_begin(fx, &p, 400);
+	p.batch_ms = 1200;
+	seen_limit_ms = 10000;
+	g_assert_cmpint(peers_send(fx, FALSE, "Made.Up.Album.One", &id), ==, -1);
+	assert_state(fx, id, "queued");
+
+	/* Its own limit holds too. */
+	p.batch_ms = 2000;
+	seen_limit_ms = 500;
+	g_assert_cmpint(peers_send(fx, FALSE, "Made.Up.Album.Two", &id), ==, AXIS_DOWNLOAD_ERROR_UNCERTAIN);
+	assert_state(fx, id, "sending");
+	g_usleep(2 * G_USEC_PER_SEC);
+
+	/* The layer's for the list of the same client... */
+	p.batch_ms = 0;
+	p.list_ms = 1200;
+	report = peers_poll(fx, p.client_id);
+	g_assert_false(report.reached);
+	g_usleep(G_USEC_PER_SEC);
+	p.list_ms = 0;
+	report = peers_poll(fx, p.client_id);
+	g_assert_true(report.reached);
+
+	/* ...and for the other kind's sending. */
+	p.batch_ms = 1200;
+	seen_limit_ms = 10000;
+	g_assert_cmpint(peers_send(fx, TRUE, "Made.Up.Book", &id), ==, AXIS_DOWNLOAD_ERROR_UNCERTAIN);
+	peers_end(fx, &p);
+}
+
+typedef struct
+{
+	Fixture     *fx;
+	gboolean     plain;
+	const gchar *name;
+	gint64       id;
+	gint         code;
+} SendThread;
+
+static gpointer
+send_thread(gpointer data)
+{
+	SendThread *s = data;
+
+	s->code = peers_send(s->fx, s->plain, s->name, &s->id);
+	return NULL;
+}
+
+static void
+wait_for_batch(
+	Peers *p,
+	guint  n
+){
+	gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	while (axis_test_plex_count(p->server, "/batch") < n) {
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(5000);
+	}
+}
+
+/* While a call with a limit of its own waits, other calls of the client run,
+ * and none concludes anything about the record being sent; the client's
+ * configuration may change meanwhile.  Another kind's call keeps its turn. */
+static void
+test_conn_lock_let_go(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *base = NULL;
+	AxisTestPlex *other;
+	AxisDownloadClientSpec spec;
+	AxisDownloadPollReport report;
+	g_autoptr(GError) error = NULL;
+	SendThread s;
+	GThread *thread;
+	gint64 began;
+	gint64 took;
+	Peers p;
+
+	peers_begin(fx, &p, 2500);
+	other = axis_test_plex_new();
+	axis_test_plex_set_handler(other, peers_answer, &p);
+	base = axis_test_plex_base(other);
+	p.batch_hangs = TRUE;
+	p.keeps_none = TRUE;
+	seen_limit_ms = 6000;
+	memset(&s, 0, sizeof(s));
+	s.fx = fx;
+	s.name = "Made.Up.Album";
+	thread = g_thread_new("send", send_thread, &s);
+	wait_for_batch(&p, 1);
+	began = g_get_monotonic_time();
+	/* Long ago, and not in the list: a record nobody sent would be failed. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 day'");
+	fx->downloads->started_us -= (gint64)86400 * G_USEC_PER_SEC;
+	report = peers_poll(fx, p.client_id);
+	g_assert_true(report.reached);
+	g_assert_cmpuint(report.not_found, ==, 0);
+	assert_q(fx, "sending", "SELECT state FROM download");
+	/* The client's own settings are saved meanwhile, with another address, and
+	 * it is asked anew, there. */
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Peers";
+	spec.address = base;
+	spec.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
+	spec.enabled = TRUE;
+	spec.secret = "peers-key-another-1b";
+	g_assert_true(axis_downloads_save_client(fx->downloads, p.client_id, &spec, NULL, &error));
+	g_assert_no_error(error);
+	report = peers_poll(fx, p.client_id);
+	g_assert_true(report.reached);
+	took = g_get_monotonic_time() - began;
+	g_assert_cmpint(took, <, 5 * G_USEC_PER_SEC);
+	g_thread_join(thread);
+	g_assert_cmpint(s.code, ==, AXIS_DOWNLOAD_ERROR_UNCERTAIN);
+	/* The call went on with a connection of its own configuration. */
+	g_assert_true(seen_state_after);
+	g_assert_cmpuint(axis_test_plex_count(other, "/list"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(other, "/state"), ==, 0);
+	{
+		g_autofree gchar *key = axis_test_plex_last_header(p.server, "/state", "X-API-Key");
+
+		g_assert_cmpstr(key, ==, PEERS_KEY);
+	}
+	/* Sent by nobody now: the next poll settles it. */
+	report = peers_poll(fx, p.client_id);
+	g_assert_cmpuint(report.not_found, ==, 1);
+
+	/* Another kind: a poll waits for its turn until the sending is over. */
+	s.plain = TRUE;
+	s.name = "Made.Up.Book";
+	s.code = -1;
+	thread = g_thread_new("send", send_thread, &s);
+	wait_for_batch(&p, 2);
+	began = g_get_monotonic_time();
+	report = peers_poll(fx, p.plain_id);
+	took = g_get_monotonic_time() - began;
+	g_assert_true(report.reached);
+	g_assert_cmpint(took, >, G_USEC_PER_SEC);
+	g_thread_join(thread);
+	g_assert_cmpint(s.code, ==, AXIS_DOWNLOAD_ERROR_UNCERTAIN);
+	peers_end(fx, &p);
+	axis_test_plex_free(other);
+}
+
+static void
+peers_ask(
+	Fixture                 *fx,
+	gint64                   client_id,
+	AxisDownloadClientInfo **client
+){
+	AxisDownloadTestResult result;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_downloads_test_client(fx->downloads, client_id, &result, &error));
+	g_assert_no_error(error);
+	axis_download_test_result_clear(&result);
+	g_assert_true(axis_downloads_get_client(fx->downloads, client_id, client, &error));
+	g_assert_no_error(error);
+}
+
+/* A 403 is the client's setup for a kind that tells it from a refused key,
+ * which a 401 still is; for any other kind both are the key refused. */
+static void
+test_conn_forbidden_as_setup(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		guint status;
+		gboolean plain;
+		gint code;
+	} cases[] = {
+		{ 403, FALSE, AXIS_DOWNLOAD_ERROR_SETUP },
+		{ 401, FALSE, AXIS_DOWNLOAD_ERROR_AUTH },
+		{ 403, TRUE, AXIS_DOWNLOAD_ERROR_AUTH },
+		{ 401, TRUE, AXIS_DOWNLOAD_ERROR_AUTH },
+	};
+	Peers p;
+	guint i;
+
+	peers_begin(fx, &p, 5000);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisDownloadClientInfo) client = NULL;
+
+		p.status = cases[i].status;
+		peers_ask(fx, cases[i].plain ? p.plain_id : p.client_id, &client);
+		g_assert_cmpint(seen_code, ==, cases[i].code);
+		g_assert_cmpint(client->state, ==, AXIS_DOWNLOAD_CLIENT_REFUSED);
+		g_assert_nonnull(client->state_message);
+		g_assert_true((strstr(client->state_message, "does not let Axis") != NULL) == (cases[i].code == AXIS_DOWNLOAD_ERROR_SETUP));
+	}
+	peers_end(fx, &p);
+}
+
+/* A 400's first bytes, cleaned and with no part of the key, for a kind that
+ * asks for them; none for any other kind, or any other answer. */
+static void
+test_conn_bad_request_words(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *long_words = g_strnfill(20000, 'w');
+	Peers p;
+	guint i;
+
+	peers_begin(fx, &p, 5000);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(AxisDownloadClientInfo) client = NULL;
+		gint64 id = i == 0 ? p.client_id : p.plain_id;
+
+		p.status = 400;
+		p.words = "A file is\nlisted twice; the key was " PEERS_KEY;
+		peers_ask(fx, id, &client);
+		if (i == 0) {
+			g_assert_nonnull(seen_words);
+			g_assert_nonnull(strstr(seen_words, "listed twice"));
+			g_assert_null(strchr(seen_words, '\n'));
+			g_assert_null(strstr(seen_words, PEERS_KEY));
+			g_assert_null(strstr(seen_words, "5f0b7c2e91"));
+			/* (The first bytes may end inside the key.) */
+			g_clear_pointer(&client, axis_download_client_info_free);
+			p.words = "listed twice; the key was peers-key-5f0b7c";
+			peers_ask(fx, id, &client);
+			g_assert_nonnull(strstr(seen_words, "listed twice"));
+			g_assert_null(strstr(seen_words, "peers-key-5f"));
+			g_assert_null(strstr(seen_words, "5f0b7c"));
+		} else {
+			g_assert_null(seen_words);
+		}
+		g_clear_pointer(&client, axis_download_client_info_free);
+		p.words = long_words;
+		peers_ask(fx, id, &client);
+		g_assert_cmpuint(seen_words != NULL ? strlen(seen_words) : 0, <=, 4096);
+		g_clear_pointer(&client, axis_download_client_info_free);
+		p.status = 500;
+		p.words = "listed twice";
+		peers_ask(fx, id, &client);
+		g_assert_null(seen_words);
+		g_clear_pointer(&client, axis_download_client_info_free);
+		/* Nor are they kept for the next answer. */
+		p.status = 0;
+		peers_ask(fx, id, &client);
+		g_assert_null(seen_words);
+		g_assert_cmpint(client->state, ==, AXIS_DOWNLOAD_CLIENT_OK);
+	}
+	peers_end(fx, &p);
+}
+
+/* The daemon stopped while it was sending: the record is found by the
+ * identifier it was made with, and by no name. */
+static void
+test_track_known_identifier(Fixture *fx, gconstpointer data)
+{
+	AxisDownloadPollReport report;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 id = 0;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	/* Recorded before anything is sent. */
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_RECORD);
+	peers_send(fx, FALSE, "Made.Up.Album", &id);
+	g_assert_cmpuint(axis_test_plex_count(p.server, "/batch"), ==, 0);
+	assert_state(fx, id, "sending");
+	ref = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpuint(strlen(ref), ==, 16);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 day'");
+	fx->downloads->started_us -= (gint64)86400 * G_USEC_PER_SEC;
+	/* It has an identifier, and is not removed while it is being sent. */
+	g_assert_false(axis_downloads_remove_full(fx->downloads, id, TRUE, NULL, &error));
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY);
+	g_clear_error(&error);
+	assert_state(fx, id, "sending");
+	/* Another item of the same name is not it... */
+	g_ptr_array_add(p.lines, g_strdup("somebody-elses|Made.Up.Album|axis|queued"));
+	report = peers_poll(fx, p.client_id);
+	g_assert_cmpuint(report.adopted, ==, 0);
+	g_assert_cmpuint(report.not_found, ==, 1);
+	assert_state(fx, id, "failed");
+
+	/* ...and one of its identifier is, whatever its name. */
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_SEND);
+	peers_send(fx, FALSE, "Made.Up.Album.Again", &id);
+	assert_state(fx, id, "sending");
+	g_free(ref);
+	ref = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_ptr_array_set_size(p.lines, 0);
+	g_ptr_array_add(p.lines, g_strdup("somebody-elses|Made.Up.Album.Again|axis|queued"));
+	g_ptr_array_add(p.lines, g_strdup_printf("%s|another name|axis|queued", ref));
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 day'");
+	report = peers_poll(fx, p.client_id);
+	g_assert_cmpuint(report.adopted, ==, 1);
+	assert_state(fx, id, "queued");
+	now = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(now, ==, ref);
+	g_assert_cmpuint(axis_test_plex_count(p.server, "/batch"), ==, 1);
+
+	/* A client that answers with another identifier is not believed: the
+	 * record keeps its own, for the next poll to settle. */
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_NONE);
+	other_ref = TRUE;
+	g_assert_cmpint(peers_send(fx, FALSE, "Made.Up.Album.Third", &id), ==, AXIS_DOWNLOAD_ERROR_UNCERTAIN);
+	other_ref = FALSE;
+	assert_state(fx, id, "sending");
+	g_free(ref);
+	ref = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpuint(strlen(ref), ==, 16);
+
+	/* Another kind knows no identifier before, and goes by the name. */
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_RECORD);
+	peers_send(fx, TRUE, "Made.Up.Book", &id);
+	g_free(now);
+	now = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_null(now);
+	g_ptr_array_set_size(p.lines, 0);
+	g_ptr_array_add(p.lines, g_strdup("the-book|Made.Up.Book|axis|queued"));
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 day' WHERE state = 'sending'");
+	report = peers_poll(fx, p.plain_id);
+	g_assert_cmpuint(report.adopted, ==, 1);
+	now = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(now, ==, "the-book");
+	peers_end(fx, &p);
+}
+
+/* A kind's own wait counts from the later of the record and Axis's start; the
+ * shared one from the record alone. */
+static void
+test_track_reconcile_after(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		gint record_s;
+		gint start_s;
+		const gchar *state;
+	} cases[] = {
+		{ 86400, 0, "sending" },	/* a day old, and Axis has just started */
+		{ 300, 86400, "sending" },
+		{ 86400, 540, "sending" },
+		{ 86400, 660, "failed" },
+		{ 660, 86400, "failed" },
+	};
+	gint64 started;
+	gint64 id = 0;
+	Peers p;
+	guint i;
+
+	peers_begin(fx, &p, 5000);
+	started = g_get_real_time();
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_RECORD);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *sql = NULL;
+
+		peers_send(fx, FALSE, name, &id);
+		sql = g_strdup_printf("UPDATE download SET created_at = now() - interval '%d seconds' WHERE id = %"
+			G_GINT64_FORMAT, cases[i].record_s, id);
+		axis_test_db_exec(fx->t->db, sql);
+		fx->downloads->started_us = started - (gint64)cases[i].start_s * G_USEC_PER_SEC;
+		peers_poll(fx, p.client_id);
+		assert_state(fx, id, cases[i].state);
+		axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'failed', finished_at = now() WHERE state = 'sending'");
+	}
+	/* Another kind: 30 seconds after the record, whenever Axis started. */
+	fx->downloads->started_us = started;
+	peers_send(fx, TRUE, "Made.Up.Book", &id);
+	peers_poll(fx, p.plain_id);
+	assert_state(fx, id, "sending");
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '40 seconds' WHERE state = 'sending'");
+	peers_poll(fx, p.plain_id);
+	assert_state(fx, id, "failed");
+	peers_end(fx, &p);
+}
+
+/* What a kind whose client lists no category is told to ask for. */
+static void
+test_track_refs_given(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	sql = g_strdup_printf("INSERT INTO download (client_id, client_name, protocol, source, release_name, client_ref, state,"
+		" created_at, sent_at, finished_at) SELECT c, 'Peers', 'soulseek', 'file', 'Made up', r, s, now() - interval '2 days', se, f"
+		" FROM (VALUES (1, %" G_GINT64_FORMAT "::bigint, 'r-sending', 'sending', NULL::timestamptz, NULL::timestamptz),"
+		" (2, %" G_GINT64_FORMAT ", 'r-queued', 'queued', now(), NULL),"
+		" (3, %" G_GINT64_FORMAT ", 'r-notsent', 'failed', NULL, now() - interval '23 hours'),"
+		" (4, %" G_GINT64_FORMAT ", 'r-old', 'failed', NULL, now() - interval '25 hours'),"
+		" (5, %" G_GINT64_FORMAT ", 'r-failed', 'failed', now(), now()),"
+		" (6, %" G_GINT64_FORMAT ", 'r-removed', 'removed', now(), now()),"
+		" (7, %" G_GINT64_FORMAT ", 'r-other', 'queued', now(), NULL)) v(o, c, r, s, se, f) ORDER BY o", p.client_id,
+		p.client_id, p.client_id, p.client_id, p.client_id, p.client_id, p.plain_id);
+	axis_test_db_exec(fx->t->db, sql);
+	peers_poll(fx, p.client_id);
+	g_assert_cmpstr(seen_refs, ==, "r-sending:sending r-queued:queued r-notsent:failed ");
+	peers_end(fx, &p);
+}
+
+/* A kind that asks for it is polled every 2 seconds while its client is
+ * silent, for 10 minutes; its silence is told from a client that answers. */
+static void
+test_track_fast_polls(Fixture *fx, gconstpointer data)
+{
+	const gint64 usual = 30 * G_USEC_PER_SEC;
+	const gint64 quick = 2 * G_USEC_PER_SEC;
+	gint64 now = 1000 * G_USEC_PER_SEC;
+	gint64 silent_since = 0;
+	AxisDownloadPollReport report;
+	Peers p;
+
+	/* One that answers, or whose kind does not ask for it: as ever. */
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now, FALSE, usual), ==, now + usual);
+	g_assert_cmpint(silent_since, ==, 0);
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now, TRUE, usual), ==, now + quick);
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now + 599 * G_USEC_PER_SEC, TRUE, usual), ==,
+		now + 599 * G_USEC_PER_SEC + quick);
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now + 600 * G_USEC_PER_SEC, TRUE, usual), ==,
+		now + 600 * G_USEC_PER_SEC + usual);
+	/* It answered: the next silence has 10 minutes of its own. */
+	now += 700 * G_USEC_PER_SEC;
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now, FALSE, usual), ==, now + usual);
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now, TRUE, usual), ==, now + quick);
+	/* Never slower than it would be. */
+	g_assert_cmpint(axis_download_next_poll(&silent_since, now, TRUE, G_USEC_PER_SEC), ==, now + G_USEC_PER_SEC);
+
+	peers_begin(fx, &p, 400);
+	report = peers_poll(fx, p.client_id);
+	g_assert_true(report.reached);
+	g_assert_false(report.silent);
+	p.status = 500;
+	report = peers_poll(fx, p.client_id);
+	g_assert_false(report.silent);
+	p.status = 0;
+	p.list_hangs = TRUE;
+	report = peers_poll(fx, p.client_id);
+	g_assert_false(report.reached);
+	g_assert_true(report.silent);
+	report = peers_poll(fx, p.plain_id);
+	g_assert_false(report.reached);
+	g_assert_false(report.silent);
+	peers_end(fx, &p);
+}
+
+/* A completed download of @name with its folder, which holds a file, a folder
+ * and a link out of it; its identifier. */
+static gchar *
+peers_finished(
+	Fixture     *fx,
+	Peers       *p,
+	gboolean     plain,
+	const gchar *name,
+	const gchar *outside,
+	gint64      *id,
+	gchar      **folder
+){
+	g_autofree gchar *disc = NULL;
+	g_autofree gchar *link = NULL;
+	gchar *ref;
+	guint i;
+
+	g_assert_cmpint(peers_send(fx, plain, name, id), ==, -1);
+	ref = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, *id);
+	*folder = g_build_filename(fx->disk, "peers", "axis", ref, NULL);
+	disc = g_build_filename(*folder, "CD1", NULL);
+	link = g_build_filename(*folder, "link", NULL);
+	axis_test_storage_mkdir(disc);
+	axis_test_write_named(disc, "01 - Made up.flac", "made up");
+	g_assert_cmpint(symlink(outside, link), ==, 0);
+	for (i = 0; i < p->lines->len; i++) {
+		if (g_str_has_prefix(g_ptr_array_index(p->lines, i), ref)) {
+			g_free(g_ptr_array_index(p->lines, i));
+			g_ptr_array_index(p->lines, i) = g_strdup_printf("%s|%s|axis|completed", ref, name);
+		}
+	}
+	peers_poll(fx, plain ? p->plain_id : p->client_id);
+	assert_state(fx, *id, "completed");
+	return ref;
+}
+
+/* The client deletes no files: Axis removes the download's folder, and that
+ * alone, after the client let go of it; another kind's is its client's. */
+static void
+test_track_folder_removed_by_axis(Fixture *fx, gconstpointer data)
+{
+	gchar *outside = axis_test_storage_dir_new();
+	g_autofree gchar *kept = g_build_filename(outside, "kept.flac", NULL);
+	g_autofree gchar *beside = g_build_filename(fx->disk, "peers", "axis", "a-persons-own", NULL);
+	g_autofree gchar *category = g_build_filename(fx->disk, "peers", "axis", NULL);
+	g_autoptr(GError) error = NULL;
+	gint64 clients[2];
+	guint i;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	clients[0] = p.client_id;
+	clients[1] = p.plain_id;
+	axis_test_write_named(outside, "kept.flac", "made up");
+	axis_test_storage_mkdir(beside);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	for (i = 0; i < 2; i++) {
+		g_assert_true(axis_downloads_add_path_map(fx->downloads, clients[i], "/peers", fx->volume_id, "peers", &error));
+		g_assert_no_error(error);
+	}
+
+	/* Removed with its files, then one that the client has no more. */
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *left = NULL;
+		gint64 id = 0;
+
+		ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
+		if (i == 1) {
+			/* Its client let go of it while nothing on disk may be changed:
+			 * said, with the folder there, and done when asked again. */
+			g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+			g_assert_false(axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error));
+			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED);
+			g_clear_error(&error);
+			g_assert_cmpuint(p.lines->len, ==, 0);
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+			assert_state(fx, id, "completed");
+			g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+		}
+		axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error);
+		if (i == 1)
+			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE);
+		else
+			g_assert_no_error(error);
+		g_clear_error(&error);
+		g_assert_null(left);
+		g_assert_true(seen_put);
+		g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(beside, G_FILE_TEST_IS_DIR));
+	}
+
+	/* Without its files: they stay. */
+	{
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		gint64 id = 0;
+
+		ref = peers_finished(fx, &p, FALSE, "Made.Up.Album.Left", outside, &id, &folder);
+		g_assert_true(axis_downloads_remove(fx->downloads, id, FALSE, &error));
+		g_assert_no_error(error);
+		g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	}
+
+	/* After its import, whatever is done with torrents. */
+	{
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		gint64 id = 0;
+
+		ref = peers_finished(fx, &p, FALSE, "Made.Up.Album.Imported", outside, &id, &folder);
+		axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'imported', finished_at = now()"
+			" WHERE state = 'completed'");
+		g_assert_true(axis_downloads_remove_imported(fx->downloads, id, FALSE, &error));
+		g_assert_no_error(error);
+		g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+		assert_state(fx, id, "imported");
+	}
+
+	/* Another kind: Axis touches nothing, the client was asked. */
+	{
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		gint64 id = 0;
+
+		seen_put = TRUE;
+		ref = peers_finished(fx, &p, TRUE, "Made.Up.Book", outside, &id, &folder);
+		g_assert_false(axis_downloads_remove(fx->downloads, id, TRUE, &error));
+		g_assert_nonnull(error);
+		g_clear_error(&error);
+		/* (It may not send a PUT, nor the DELETE its removal is here.) */
+		g_assert_false(seen_put);
+		g_assert_cmpuint(p.lines->len, >, 0);
+		g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	}
+
+	/* In a library folder now: left where it is, and said. */
+	{
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *left = NULL;
+		gint64 id = 0;
+
+		ref = peers_finished(fx, &p, FALSE, "Made.Up.Album.In.Library", outside, &id, &folder);
+		axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "peers/axis", AXIS_MEDIA_MUSIC);
+		g_assert_true(axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(left);
+		g_assert_nonnull(strstr(left, "library folder"));
+		g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	}
+	g_assert_true(g_file_test(category, G_FILE_TEST_IS_DIR));
+	g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1439,6 +2444,16 @@ main(int argc, char **argv)
 	ADD("path/never-trimmed", test_client_path_never_trimmed);
 	ADD("secret/stays-with-client", test_secrets_stay_with_their_client);
 	ADD("secret/session-again", test_expired_session_logs_in_again);
+	ADD("protocol-soulseek", test_protocol_soulseek);
+	ADD("conn/own-time-limit", test_conn_own_time_limit);
+	ADD("conn/lock-let-go", test_conn_lock_let_go);
+	ADD("conn/forbidden-as-setup", test_conn_forbidden_as_setup);
+	ADD("conn/bad-request-words", test_conn_bad_request_words);
+	ADD("track/known-identifier", test_track_known_identifier);
+	ADD("track/reconcile-after", test_track_reconcile_after);
+	ADD("track/refs-given", test_track_refs_given);
+	ADD("track/fast-polls", test_track_fast_polls);
+	ADD("track/folder-removed-by-axis", test_track_folder_removed_by_axis);
 #undef ADD
 	return g_test_run();
 }
