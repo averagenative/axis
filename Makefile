@@ -38,6 +38,11 @@
 #                        does and assert that it lists the album (minutes;
 #                        needs podman or docker and ffmpeg; not part of make
 #                        check; written, not yet run: the image is not pinned)
+#   make check-slskd     start a real slskd in a container that cannot reach
+#                        the Soulseek network (no route out, no account), of
+#                        each pinned version, and check what Axis assumes of
+#                        its answers (a few minutes; needs rootless podman and
+#                        curl; not part of make check)
 #   make fuzz            run every fuzz target for FUZZ_SECONDS (default 20)
 #   make release        hardened build in build/<cc>-release-hardened:
 #                        axisd (stripped) and axisd.debug (its symbols)
@@ -295,6 +300,11 @@ LIVE_BINS            := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(LIVE_SOURC
 # and are not part of `make test` either.
 NAVIDROME_LIVE_SOURCES := $(sort $(wildcard $(TESTDIR)/navidrome/test-*.c))
 NAVIDROME_LIVE_BINS  := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(NAVIDROME_LIVE_SOURCES))
+
+# tests/slskd/test-*.c need a real slskd (`make check-slskd`), and are not part
+# of `make test` either.
+SLSKD_LIVE_SOURCES   := $(sort $(wildcard $(TESTDIR)/slskd/test-*.c))
+SLSKD_LIVE_BINS      := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(SLSKD_LIVE_SOURCES))
 
 # Fuzz targets, and the parsers of outside input they are built with.
 FUZZ_SOURCES     := $(sort $(wildcard $(TESTDIR)/fuzz/fuzz-*.c))
@@ -687,7 +697,8 @@ check-release: release
 # pattern rule without a recipe adds nothing to the one in rules.mk, and a
 # parallel build then compiled them before htmx-glib was built.
 TEST_ALL_OBJECTS := $(TEST_OBJECTS) $(TEST_SUPPORT_OBJECTS) \
-	$(patsubst $(TESTDIR)/%.c,$(OBJDIR)/tests/%.o,$(SCALE_SOURCES) $(LIVE_SOURCES) $(NAVIDROME_LIVE_SOURCES) $(TOOL_SOURCES))
+	$(patsubst $(TESTDIR)/%.c,$(OBJDIR)/tests/%.o,$(SCALE_SOURCES) $(LIVE_SOURCES) $(NAVIDROME_LIVE_SOURCES) \
+	$(SLSKD_LIVE_SOURCES) $(TOOL_SOURCES))
 $(TEST_ALL_OBJECTS): $(GENERATED) | $(HTMX_LIB)
 
 # (libaxis-portal.a: the portal's own code, for the tests of it; a test that
@@ -1077,6 +1088,18 @@ run-navidrome: $(AXISD) $(NAVIDROME_LIVE_BINS)
 	$(Q)$(TESTDIR)/with-postgres.sh sh $(TESTDIR)/navidrome/with-navidrome.sh sh $(TESTDIR)/navidrome/check.sh \
 		$(NAVIDROME_LIVE_BINS)
 	@echo "The Navidrome check passed."
+
+# The download client against a real slskd (tests/slskd): each pinned version in
+# a container with no Soulseek account on a network that is shown to have no
+# route out before slskd starts (up.sh); never the Soulseek network.
+.PHONY: check-slskd
+check-slskd:
+	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 run-slskd
+
+.PHONY: run-slskd
+run-slskd: $(SLSKD_LIVE_BINS)
+	$(Q)$(TESTDIR)/with-postgres.sh sh $(TESTDIR)/slskd/check.sh $(SLSKD_LIVE_BINS)
+	@echo "The slskd check passed."
 
 # The API reference under docs/api/ (openapi.json, README.md and a page for
 # each operation), written from the operation table (src/api/axis-api-ops.c);

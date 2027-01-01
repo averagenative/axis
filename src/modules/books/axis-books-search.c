@@ -1351,7 +1351,8 @@ static const AxisAcquireOwnSources own_sources = {
 	sources_usable,
 	sources_search,
 	sources_reference,
-	sources_live
+	sources_live,
+	NULL	/* search_judged: they are asked beside the indexers */
 };
 
 static const AxisAcquireOwnerInfo acquire_info = {
