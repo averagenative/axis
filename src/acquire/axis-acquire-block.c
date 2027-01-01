@@ -54,7 +54,7 @@ axis_acquire_candidates_mark_gone(
 	}
 	if (!axis_indexers_releases_live(self->indexers, ids, &live, error))
 		return FALSE;
-	if (own_ids->len > 0 && self->info->sources != NULL &&
+	if (own_ids->len > 0 && self->info->sources != NULL && self->info->sources->live != NULL &&
 	    !self->info->sources->live(self->data, own_ids, &own_live, error))
 		return FALSE;
 	for (i = 0; candidates != NULL && i < candidates->len; i++) {

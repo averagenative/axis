@@ -46,6 +46,7 @@
 #include "download/axis-download-deluge.h"
 #include "download/axis-download-qbittorrent.h"
 #include "download/axis-download-sabnzbd.h"
+#include "download/axis-download-slskd.h"
 #include "probe/axis-sandbox.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-cardigann.h"
@@ -834,6 +835,7 @@ static const gchar *const job_queues[] = {
 	AXIS_COMPAT_QUEUE, AXIS_META_QUEUE, AXIS_DOWNLOAD_QUEUE, AXIS_ACQUIRE_SEARCH_QUEUE, AXIS_CONVERSION_QUEUE,
 	AXIS_YOUTUBE_QUEUE, AXIS_BOOKS_CONVERT_QUEUE, AXIS_BOOKS_FETCH_QUEUE, AXIS_BOOKS_IRC_QUEUE,
 	AXIS_BOOKS_SEND_QUEUE, AXIS_MUSIC_FIX_COMPARE_QUEUE, AXIS_MUSIC_FIX_TAGS_QUEUE,
+	AXIS_MUSIC_SOULSEEK_QUEUE,
 	NULL
 };
 
@@ -1723,7 +1725,8 @@ serve(
 	downloads = axis_downloads_new(pool, storage, settings);
 	if (!axis_downloads_add_kind(downloads, axis_download_sabnzbd_kind(), error) ||
 	    !axis_downloads_add_kind(downloads, axis_download_deluge_kind(), error) ||
-	    !axis_downloads_add_kind(downloads, axis_download_qbittorrent_kind(), error))
+	    !axis_downloads_add_kind(downloads, axis_download_qbittorrent_kind(), error) ||
+	    !axis_downloads_add_kind(downloads, axis_download_slskd_kind(), error))
 		return 1;
 	add_plugin_kinds(plugins, downloads, NULL, NULL);
 	downloads_ui = axis_web_downloads_new(downloads, storage, hub);

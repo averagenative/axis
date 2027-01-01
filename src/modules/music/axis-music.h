@@ -92,6 +92,15 @@ G_BEGIN_DECLS
 /* Whether Axis may rename files and folders of albums on disk, through a plan
  * that a person confirmed (stage 8, design.md section 13).  Off by default. */
 #define AXIS_MUSIC_SETTING_RENAME_ALBUMS       "music.rename_albums"
+/* (Stage 8, design.md section 15.)  Soulseek, through slskd
+ * (axis-music-soulseek.h): whether a person's search may ask it, and whether
+ * the schedule's may (both off by default), and the most searches in an hour
+ * and in a day, and folders in a day, of which the schedule has half. */
+#define AXIS_MUSIC_SETTING_SOULSEEK            "music.soulseek"
+#define AXIS_MUSIC_SETTING_SOULSEEK_SCHEDULE   "music.soulseek_schedule"
+#define AXIS_MUSIC_SETTING_SOULSEEK_HOUR       "music.soulseek_searches_hour"
+#define AXIS_MUSIC_SETTING_SOULSEEK_DAY        "music.soulseek_searches_day"
+#define AXIS_MUSIC_SETTING_SOULSEEK_FETCHES    "music.soulseek_fetches_day"
 
 /* (Stage 8, design.md section 13, "Names and folders".)  Rename albums: whether
  * Axis may rename the files and folders of albums that are already in a
@@ -2479,6 +2488,16 @@ axis_music_run_search(
 	GError                  **error
 );
 
+/* The album's latest manual search once Soulseek's answer to it came or never
+ * will: the list says what became of it, and keeps all else that it has.
+ * Nobody is asked, neither Soulseek nor an indexer. */
+gboolean
+axis_music_run_list_again(
+	AxisMusic  *self,
+	gint64      album_id,
+	GError    **error
+);
+
 /* What the music.follow job does: the acquisition layer's follow-up of the
  * albums' grabs.  A completed download stays open, To import, until stage
  * 1c. */
@@ -3259,6 +3278,15 @@ axis_music_copies_keep(
 	const gchar  *user,
 	GError      **error
 );
+
+/* (Stage 8.)  The job that asks Soulseek (axis-music-soulseek.h), on a queue
+ * of its own, and the sweep that starts it again when nothing queued it. */
+#define AXIS_MUSIC_SOULSEEK_KIND             "music.soulseek"
+#define AXIS_MUSIC_SOULSEEK_QUEUE            "music.soulseek"
+#define AXIS_MUSIC_SOULSEEK_ATTEMPTS         3
+#define AXIS_MUSIC_SOULSEEK_SWEEP_KIND       "music.soulseek-sweep"
+#define AXIS_MUSIC_SOULSEEK_SWEEP_SCHEDULE   "music.soulseek-sweep"
+#define AXIS_MUSIC_SOULSEEK_SWEEP_INTERVAL_S (15 * 60)
 
 G_END_DECLS
 

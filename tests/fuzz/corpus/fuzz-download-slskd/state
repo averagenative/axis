@@ -1,0 +1,1 @@
+1{"version": {"current": "0.26.2"}, "server": {"state": "Connected, LoggedIn", "isConnected": true, "isLoggedIn": true}, "connectionWatchdog": {"isEnabled": true, "nextAttemptAt": "2026-03-03T12:01:30.5Z"}, "user": {"username": "made-up"}, "shares": {"directories": 3, "files": 41}}

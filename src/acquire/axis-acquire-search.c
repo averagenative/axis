@@ -618,7 +618,7 @@ grab_release(
 
 		/* The module's own source: nothing is fetched here, the built-in
 		 * client does it; it is sent what the module calls the release. */
-		if (self->info->sources == NULL) {
+		if (self->info->sources == NULL || self->info->sources->reference == NULL) {
 			why = g_strdup("no direct source is set up for it.");
 		} else if (!self->info->sources->reference(self->data, spec->release_id, &reference, &expired, &why, error)) {
 			record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_SOURCE_ERROR, 0, NULL, "its source could not be read",
@@ -1665,6 +1665,8 @@ code_phrase(
 		return s->phrase_no_match;
 	if (g_strcmp0(code, "ambiguous") == 0)
 		return s->phrase_ambiguous;
+	if (s->clients.judged_source && g_strcmp0(code, AXIS_ACQUIRE_REASON_SOURCE_WAITS) == 0)
+		return "held back while a better format is asked for";
 	for (i = 0; code != NULL && phrases[i].code != NULL; i++) {
 		if (strcmp(phrases[i].code, code) == 0)
 			return phrases[i].phrase;
@@ -1978,6 +1980,38 @@ ask_for_words(Search *s)
 	s->request.title = s->plugin_words;
 }
 
+/* Asks a source that is told what the indexers have: their releases are read
+ * and judged for it, and again afterwards, with what its answer changed. */
+static gboolean
+ask_judged_source(
+	Search                   *s,
+	AxisIndexerSearchResult **result,
+	GError                  **error
+){
+	g_autoptr(GPtrArray) takeable = g_ptr_array_new();
+	AxisAcquireSourceAsk ask;
+	gboolean ok;
+	guint i;
+
+	read_releases(s);
+	decide(s);
+	for (i = 0; i < s->considered->len; i++) {
+		AxisAcquireConsidered *c = g_ptr_array_index(s->considered, i);
+
+		if (c->accepted && axis_acquire_clients_take(&s->clients, c->release->protocol))
+			g_ptr_array_add(takeable, c);
+	}
+	memset(&ask, 0, sizeof(ask));
+	ask.request = &s->request;
+	ask.cause = s->cause;
+	ask.user = s->user;
+	ask.takeable = takeable;
+	ok = s->self->info->sources->search_judged(s->self->data, s->want, &ask, s->cancellable, result, error);
+	g_clear_pointer(&s->considered, g_ptr_array_unref);
+	s->n_accepted = 0;
+	return ok;
+}
+
 /*
  * The module's own sources of releases (a book's direct sources), after the
  * indexers: with none on, nothing is asked and the search is as it is
@@ -1991,18 +2025,24 @@ ask_own_sources(
 	AxisIndexerSearchResult *result = NULL;
 	gboolean answered = FALSE;
 	gboolean later = FALSE;
+	gboolean judged = s->clients.judged_source;
+	const gchar *what = judged ? "" : ", a direct source";
 	guint i;
 
-	if (s->self->info->sources == NULL || !s->clients.direct)
+	if (s->self->info->sources == NULL || (!s->clients.direct && !judged))
 		return TRUE;
-	if (!s->self->info->sources->search(s->self->data, s->want, &s->request, s->cancellable, &result, error))
+	if (judged ? !ask_judged_source(s, &result, error) :
+	    !s->self->info->sources->search(s->self->data, s->want, &s->request, s->cancellable, &result, error))
 		return FALSE;
 	for (i = 0; result->parts != NULL && i < result->parts->len; i++) {
 		const AxisIndexerSearchPart *part = g_ptr_array_index(result->parts, i);
 
-		s->n_sources++;
+		/* (A source that only steps in for the indexers is no source of this
+		 * search while it is not asked.) */
+		if (!judged || part->not_asked == NULL)
+			s->n_sources++;
 		if (part->asked && part->problem == NULL) {
-			g_string_append_printf(s->how, "%s%s, a direct source%s: %u %s", s->how->len > 0 ? "; " : "", part->name,
+			g_string_append_printf(s->how, "%s%s%s%s: %u %s", s->how->len > 0 ? "; " : "", part->name, what,
 				part->cached ? ", from a search a moment ago" : part->kept ? ", from an answer that was kept" : "",
 				part->n_releases, part->n_releases == 1 ? "release" : "releases");
 			answered = TRUE;
@@ -2015,8 +2055,8 @@ ask_own_sources(
 			g_string_append_printf(s->source_errors, "%s%s: %s", s->source_errors->len > 0 ? "; " : "", part->name,
 				part->problem);
 		} else if (part->later) {
-			g_string_append_printf(s->how, "%s%s, a direct source that answers later", s->how->len > 0 ? "; " : "",
-				part->name);
+			g_string_append_printf(s->how, "%s%s%s", s->how->len > 0 ? "; " : "", part->name, judged ?
+				AXIS_ACQUIRE_ANSWERS_LATER : ", a direct source that answers later");
 			later = TRUE;
 		}
 	}
@@ -2696,7 +2736,18 @@ axis_acquire_run_search(
 			}
 		}
 		summary = rejection_summary(&s);
-		if (waiting_only(&s, &waiting, &until)) {
+		if (s.clients.judged_source && waiting_for(&s, AXIS_ACQUIRE_REASON_SOURCE_WAITS, &waiting, &until)) {
+			/* Accepted, and held back while the module's source is asked for
+			 * better: the module searches again when it answers. */
+			g_autoptr(GDateTime) when = g_date_time_new_from_unix_utc(until / G_USEC_PER_SEC);
+			g_autofree gchar *at = when != NULL ? g_date_time_format(when, "%H:%M UTC") : g_strdup("later");
+
+			outcome = "waiting";
+			text = g_strdup_printf("%u %s found, and none is taken yet: a source that answers later is asked for a "
+				"preferred format first. Without one by %s, the best of the %u %s held back is taken. Of the %u found: "
+				"%s.", s.considered->len, s.considered->len == 1 ? "release was" : "releases were", at, waiting,
+				waiting == 1 ? "release" : "releases", s.considered->len, summary);
+		} else if (waiting_only(&s, &waiting, &until)) {
 			/* A release the profile takes once its wait is over, and none it
 			 * takes now: the title waits, and nothing needs a person.  This
 			 * outranks the blocklist: a later step settles a title whatever
@@ -3235,7 +3286,7 @@ axis_acquire_grab_stored(
 		gboolean expired = FALSE;
 
 		/* The module's own source's: still known, and to be had now. */
-		if (self->info->sources == NULL) {
+		if (self->info->sources == NULL || self->info->sources->reference == NULL) {
 			*result = AXIS_ACQUIRE_GRAB_EXPIRED;
 			goto out;
 		}

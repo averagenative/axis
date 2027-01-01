@@ -82,6 +82,12 @@ G_BEGIN_DECLS
  *   at fault, and nothing works until a person changes the client's setup.
  *   The client is marked as refusing (axis_download_contact_problem()), and
  *   its next check that finds it set up marks it working again
+ * @AXIS_DOWNLOAD_ERROR_PEER: (add()) the person whose files were asked for
+ *   could not be reached: nothing was sent, and neither the client nor the
+ *   release is at fault
+ * @AXIS_DOWNLOAD_ERROR_UNDONE: (add()) the client took the release only in
+ *   part, or not at all for a reason of its own, and what it took was taken
+ *   back: it has nothing of it now
  */
 typedef enum
 {
@@ -99,7 +105,9 @@ typedef enum
 	AXIS_DOWNLOAD_ERROR_FAILED,
 	AXIS_DOWNLOAD_ERROR_GONE,
 	AXIS_DOWNLOAD_ERROR_NOT_OURS,
-	AXIS_DOWNLOAD_ERROR_SETUP
+	AXIS_DOWNLOAD_ERROR_SETUP,
+	AXIS_DOWNLOAD_ERROR_PEER,
+	AXIS_DOWNLOAD_ERROR_UNDONE
 } AxisDownloadError;
 
 GQuark
@@ -232,12 +240,100 @@ axis_download_conn_get_last_refusal(AxisDownloadConn *conn);
 const gchar *
 axis_download_conn_get_last_words(AxisDownloadConn *conn);
 
+/* @text, a part of an answer of the client's, safe to show: cleaned, with the
+ * secret blanked out.  (transfer full) (nullable) */
+gchar *
+axis_download_conn_words(
+	AxisDownloadConn *conn,
+	const gchar      *text
+);
+
+/**
+ * axis_download_conn_pause:
+ * @ms: how long
+ *
+ * Waits between two requests of one call, with the client's turn let go as
+ * axis_download_conn_post_within() lets it go, so that polls and other calls
+ * of the client run meanwhile.  Ends at once, with
+ * %AXIS_DOWNLOAD_ERROR_CANCELLED, when the call is cancelled.
+ */
+gboolean
+axis_download_conn_pause(
+	AxisDownloadConn  *conn,
+	guint              ms,
+	GError           **error
+);
+
+/* One of the time limits of a kind that waits for somebody else than its
+ * client, in milliseconds: @usual_ms, or what a test set in its place
+ * (AxisDownloadTuning.peer_waits_percent). */
+guint
+axis_download_conn_wait_ms(
+	AxisDownloadConn *conn,
+	guint             usual_ms
+);
+
+/* The client's folder of finished downloads, as the client sees it
+ * (AxisDownloadClientInfo.downloads_folder).  (nullable) */
+const gchar *
+axis_download_conn_get_downloads_folder(AxisDownloadConn *conn);
+
+/**
+ * axis_download_conn_put_marker:
+ * @folder: the folder of Axis's category, as the client sees it
+ * @name: (out) (transfer full): the name of the file
+ * @place: (out) (transfer full): where it is on the volume, for a message
+ *
+ * Puts an empty file of Axis's into @folder through the client's path
+ * mappings and the volume write layer, for the client to be asked whether it
+ * sees it; @folder is made when it is not there, as its parent's.  To be taken
+ * away by axis_download_conn_take_marker().  Fails with
+ * %AXIS_DOWNLOAD_ERROR_SETUP and the reason.
+ */
+gboolean
+axis_download_conn_put_marker(
+	AxisDownloadConn  *conn,
+	const gchar       *folder,
+	gchar            **name,
+	gchar            **place,
+	GError           **error
+);
+
+/* Removes the file @name of axis_download_conn_put_marker(); best effort. */
+void
+axis_download_conn_take_marker(
+	AxisDownloadConn *conn,
+	const gchar      *folder,
+	const gchar      *name
+);
+
+/* Whether the folder of Axis's category was checked with a marker since Axis
+ * started and since the client's settings or mappings changed; and that it was
+ * just now. */
+gboolean
+axis_download_conn_folder_checked(AxisDownloadConn *conn);
+
+void
+axis_download_conn_set_folder_checked(AxisDownloadConn *conn);
+
+/* Removes the folder that the download @client_ref has to itself
+ * (AxisDownloadKindInfo.folder_name), for a download that the client made
+ * after Axis took it as never sent.  Best effort: why not goes to the log. */
+void
+axis_download_conn_remove_folder(
+	AxisDownloadConn *conn,
+	const gchar      *client_ref
+);
+
 /**
  * AxisDownloadKnownRef:
  * @client_ref: the client's identifier of it
  * @state: the record's state.  %AXIS_DOWNLOAD_SENDING: it may not be at the
  *   client yet.  %AXIS_DOWNLOAD_FAILED: Axis took it as never sent, within the
  *   last day; if it is at the client after all, it was made late
+ * @settled: for %AXIS_DOWNLOAD_SENDING: whether what the client has now says
+ *   what became of it.  %FALSE while this process sends it, and until the
+ *   kind's @reconcile_after_s have passed; %TRUE for every other state
  *
  * One of Axis's downloads at a client, for a kind that reads its downloads by
  * their identifiers.
@@ -246,6 +342,7 @@ typedef struct
 {
 	gchar             *client_ref;
 	AxisDownloadState  state;
+	gboolean           settled;
 } AxisDownloadKnownRef;
 
 /**
@@ -434,8 +531,9 @@ typedef struct _AxisDownloadKindInfo AxisDownloadKindInfo;
  *   (AxisDownloadClientInfo.downloads_folder).  After the client's own removal
  *   of a download with its data, Axis removes that folder itself, by the
  *   volume write layer, and tries again later when it cannot
- *   (axis_downloads_retry_folders()).  %NULL: the client deletes the files.
- *   Last in the structure
+ *   (axis_downloads_retry_folders()).  %NULL: the client deletes the files
+ * @default_category: (nullable): Axis's category of a client that names none;
+ *   %NULL: %AXIS_DOWNLOAD_DEFAULT_CATEGORY.  Last in the structure
  */
 struct _AxisDownloadKindInfo
 {
@@ -476,6 +574,7 @@ struct _AxisDownloadKindInfo
 	guint    reconcile_after_s;
 	gboolean quick_polls;
 	gchar   *(*folder_name)(const AxisDownloadKindInfo *self, const gchar *client_ref);
+	const gchar *default_category;
 };
 
 G_END_DECLS

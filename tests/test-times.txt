@@ -177,6 +177,7 @@ test-download-deluge 145
 test-download-direct 430
 test-download-qbittorrent 292
 test-download-sabnzbd 138
+test-download-slskd 90
 test-download-words 0
 test-estimate 1
 test-estimate-db 36
@@ -234,6 +235,7 @@ test-music-identify 1475
 test-music-import 1100
 test-music-import-folder 340
 test-music-replace 1050
+test-music-soulseek 300
 test-music-tag 2
 test-outbound 21
 test-plugin-builtins 319

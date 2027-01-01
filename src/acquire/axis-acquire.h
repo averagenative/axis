@@ -1138,6 +1138,29 @@ typedef struct
  * the file was asked for a while ago and did not come. */
 #define AXIS_ACQUIRE_REASON_SOURCE_WAITS "source_waits"
 
+/* What a search's how says after the name of a source that is asked once the
+ * indexers' releases are judged and has not answered yet. */
+#define AXIS_ACQUIRE_ANSWERS_LATER ", which answers later"
+
+/**
+ * AxisAcquireSourceAsk:
+ * @request: what the indexers were asked
+ * @cause: why this search runs (axis_acquire_cause_valid())
+ * @user: (nullable): the person who asked for it
+ * @takeable: (element-type AxisAcquireConsidered): the indexers' releases that
+ *   the module's own judge accepted and that a usable client takes, in no
+ *   order; not on the blocklist.  Borrowed, and read again after the ask
+ *
+ * What a source that is asked only for what the indexers do not have is told.
+ */
+typedef struct
+{
+	const AxisIndexerRequest *request;
+	const gchar              *cause;
+	const gchar              *user;
+	const GPtrArray          *takeable;
+} AxisAcquireSourceAsk;
+
 /**
  * AxisAcquireOwnSources:
  * @usable: whether one of them can be asked at all: %FALSE when none is
@@ -1154,6 +1177,13 @@ typedef struct
  *   it now
  * @live: of the release ids @ids (gint64), those that can still be had, as
  *   gint64 * keys of *@live
+ * @search_judged: (nullable) in place of @search, for a source whose releases
+ *   a configured client fetches (an album's Soulseek): asked after the
+ *   indexers' releases were judged, with those that can be taken.  It answers
+ *   as @search does.  @usable then says nothing of the protocol direct, and
+ *   @reference and @live may be %NULL.  What waits with
+ *   %AXIS_ACQUIRE_REASON_SOURCE_WAITS waits for the source's answer, which the
+ *   module follows itself: the next search's time is left as it is
  *
  * A module's own sources of releases beside the indexers, which Axis
  * searches and fetches from itself (a book's direct sources).  Their
@@ -1169,6 +1199,8 @@ typedef struct
 	gboolean (*reference)(gpointer data, gint64 release_id, gchar **reference, gboolean *expired, gchar **problem,
 	                      GError **error);
 	gboolean (*live)(gpointer data, const GArray *ids, GHashTable **live, GError **error);
+	gboolean (*search_judged)(gpointer data, AxisAcquireWant *want, const AxisAcquireSourceAsk *ask,
+	                          GCancellable *cancellable, AxisIndexerSearchResult **result, GError **error);
 } AxisAcquireOwnSources;
 
 /**

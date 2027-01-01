@@ -2344,7 +2344,7 @@ static const gchar *const event_kinds[] = {
 	"abandoned", "added", "attention", "blocklisted", "changed", "completed", "copies_kept", "copy_deleted", "failed",
 	"files_replaced", "followed", "grabbed",
 	"identified", "import_action", "import_blocked", "import_waiting", "imported", "not_sent", "release_chosen",
-	"removal", "removed", "rename_undone", "renamed", "searched", "skipped", "tags_put_back", "tags_undone",
+	"removal", "removed", "rename_undone", "renamed", "searched", "skipped", "soulseek", "tags_put_back", "tags_undone",
 	"tags_written", "unblocked", "unfollowed", "upgraded",
 };
 

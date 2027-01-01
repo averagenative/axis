@@ -1467,7 +1467,8 @@ axis_acquire_read_clients(
 			found->soulseek = TRUE;
 	}
 	/* The module's own sources, fetched from by Axis itself. */
-	if (self->info->sources != NULL && !self->info->sources->usable(self->data, &found->direct, error))
+	if (self->info->sources != NULL && !self->info->sources->usable(self->data,
+	        self->info->sources->search_judged != NULL ? &found->judged_source : &found->direct, error))
 		return FALSE;
 	return TRUE;
 }
