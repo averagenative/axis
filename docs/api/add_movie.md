@@ -8,13 +8,13 @@ Add a movie by its TMDb number, and search for it.
 
 | | |
 |---|---|
-| Scope | `act` |
+| Scope | `add` |
 | Area | Movies and series |
 | Effects | adds a movie and searches for it |
 | Destructive | no |
 | Success | 200 |
 
-For a service that takes and approves requests of its own, such as Jellyseerr: Axis adds the film as an approval of one of its own requests does, with the library folder and quality profile set for requested movies, monitored, and queues its search. A film Axis has already is left as it is: the call answers with it, and added is false, so calling it again is safe.
+For a service that takes and approves requests of its own, such as Jellyseerr: Axis adds the film as an approval of one of its own requests does, with the library folder and quality profile set for requested movies, monitored, and queues its search. A film Axis has already is left as it is: the call answers with it, and added is false, so calling it again is safe. Each token may add only so many titles in 24 hours (Settings, API).
 
 ## Parameters
 
@@ -43,7 +43,7 @@ curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" \
   - `name` (text, untrusted): Its title, as the details provider gives it.
   - `year` (integer, or null): Its year, when one is known.
   - `added` (boolean): Axis added it now. False: Axis had it already, and kept its library folder and quality profile.
-  - `seasons` (list): A series: the seasons now monitored and searched for because of this call (switched on, never off). A movie: empty.
+  - `seasons` (list): A series: the seasons that this call switched on and searches for; empty when it changed nothing. A movie: empty.
   - `page` (text): Its page in Axis.
 
 ```json
@@ -68,7 +68,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `invalid` | A season the series' record does not have. |
+| 400 | `invalid` | A season that the series does not have in Axis's numbering of it. |
 | 400 | `invalid` | A value of the wrong type, out of its bounds, missing, or given twice. |
 | 400 | `token-in-address` | The request's address holds an API token. That token is revoked. |
 | 400 | `unknown-member` | A parameter or member this operation does not define. |
@@ -76,15 +76,18 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 401 | `unauthorized` | No token, a token that is not an API token, a revoked one, or one whose maker may not act now. |
 | 403 | `browser` | The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). |
 | 403 | `portal-address` | The request comes from, or for, one of the request portal's addresses. |
-| 403 | `scope` | The token may read only, or this operation replaces originals and the token may not. |
+| 403 | `scope` | The token's scope is not the one this operation needs. |
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | The details provider has no title of that kind with that number. |
 | 405 | `method` | A method the path does not take. |
-| 409 | `module-off` | The Movies or TV module is switched off. |
+| 409 | `closed` | An administrator closed the title to requests, whether Axis has it or not. |
+| 409 | `module-off` | The Requests module, or the Movies or TV module, is switched off; the message says which. |
 | 409 | `needs-placement` | Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Media, Requests, Defaults). |
-| 409 | `refused` | The Movies or TV module refused to add it; the message says why. |
+| 409 | `needs-provider-key` | No key is set for the details provider (Settings, Metadata). |
+| 409 | `refused` | The Movies or TV module refused to add it; Axis's log says why. |
 | 413 | `too-large` | The body is over 16 KiB. |
 | 415 | `content-type` | The body is not application/json. |
+| 429 | `daily-limit` | The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. |
 | 429 | `throttled` | Too many wrong tokens from this address. |
 | 429 | `token-limit` | The token's budget for a minute is spent. |
 | 500 | `internal` | A fault of Axis; the log has it. |

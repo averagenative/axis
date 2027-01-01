@@ -248,12 +248,15 @@ place_movie(
 	gint64         profile_id,
 	const gchar   *user,
 	gint64        *movie_id,
+	gboolean      *added,
 	gchar        **problem,
 	GError       **error
 ){
 	g_autoptr(GError) local = NULL;
 	AxisMovieSpec spec;
 
+	if (added != NULL)
+		*added = FALSE;
 	if (!find_managed(self, AXIS_REQUEST_MOVIE, title_id, movie_id, error))
 		return FALSE;
 	if (*movie_id != 0)
@@ -266,8 +269,11 @@ place_movie(
 	spec.availability = axis_requests_movie_availability(self);
 	spec.search_now = TRUE;
 	spec.user = user;
-	if (axis_movies_add(self->movies, &spec, movie_id, &local))
+	if (axis_movies_add(self->movies, &spec, movie_id, &local)) {
+		if (added != NULL)
+			*added = TRUE;
 		return TRUE;
+	}
 	/* Added by someone else in this moment: that one is it. */
 	if (g_error_matches(local, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_EXISTS))
 		return find_managed(self, AXIS_REQUEST_MOVIE, title_id, movie_id, error);
@@ -412,7 +418,7 @@ place_locked(
 			placed = kind == AXIS_REQUEST_SERIES ?
 				place_series(self, title_id, root_id, profile_id, seasons, user, numbering, &managed_id, &problem,
 					error) :
-				place_movie(self, title_id, root_id, profile_id, user, &managed_id, &problem, error);
+				place_movie(self, title_id, root_id, profile_id, user, &managed_id, NULL, &problem, error);
 			if (!placed) {
 				/* The database failed in the middle: said at once, for "Try
 				 * again", when it can still be written. */
@@ -476,67 +482,254 @@ axis_requests_place_numbered(
 
 /* ── A title decided elsewhere (add-title-api) ────────────────── */
 
+void
+axis_request_placed_clear(AxisRequestPlaced *placed)
+{
+	if (placed == NULL)
+		return;
+	g_clear_pointer(&placed->seasons, g_array_unref);
+	g_clear_pointer(&placed->problem, g_free);
+	placed->managed_id = 0;
+	placed->added = FALSE;
+	placed->searches = 0;
+}
+
 gboolean
-axis_requests_add_decided(
+axis_requests_may_add_decided(
 	AxisRequests     *self,
 	AxisRequestKind   kind,
-	gint64            title_id,
-	const GArray     *seasons,
-	const gchar      *user,
-	gint64           *managed_id,
-	gboolean         *was_managed,
-	gchar           **problem,
 	GError          **error
 ){
-	g_autoptr(GArray) none = g_array_new(FALSE, FALSE, sizeof(gint));
-	AxisRequestDefaults defaults;
-	AxisDbConn *lock;
-	gint64 root_id = 0;
-	gint64 profile_id = 0;
-	gint64 before = 0;
-	gboolean ok;
-
-	g_return_val_if_fail(self != NULL && managed_id != NULL && problem != NULL, FALSE);
-	g_return_val_if_fail(kind == AXIS_REQUEST_MOVIE || kind == AXIS_REQUEST_SERIES, FALSE);
-	*managed_id = 0;
-	*problem = NULL;
-	if (was_managed != NULL)
-		*was_managed = FALSE;
+	/* The defaults it is placed with are the Requests module's, and so is
+	 * the page that closes a title. */
+	if (!axis_requests_is_on(self))
+		return refuse(error, AXIS_REQUESTS_ERROR_OFF, "the Requests module is switched off");
 	if (!axis_requests_kind_on(self, kind)) {
 		g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_KIND_OFF, "the %s module is switched off",
 			axis_requests_kind_info(kind)->module_name);
 		return FALSE;
 	}
-	if (seasons == NULL)
-		seasons = none;
-	/* Held until the placing is over, as an approval's is: two adds of one
-	 * title, or an add and an approval, wait for each other. */
-	lock = axis_requests_lock_placing(self, title_id, error);
-	if (lock == NULL)
+	return TRUE;
+}
+
+gboolean
+axis_requests_manages(
+	AxisRequests     *self,
+	AxisRequestKind   kind,
+	const gchar      *provider,
+	const gchar      *provider_id,
+	gboolean         *managed,
+	GError          **error
+){
+	const AxisRequestsKindInfo *info = axis_requests_kind_info(kind);
+	g_autofree gchar *sql = g_strdup_printf("SELECT 1 FROM meta_title t JOIN %s m ON m.title_id = t.id"
+		" WHERE t.provider = $1 AND t.provider_id = $2 AND t.kind = $3", info->table);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[] = { provider, provider_id, info->meta_kind };
+
+	*managed = FALSE;
+	if (!axis_db_pool_exec(self->pool, sql, 3, params, &result, error))
 		return FALSE;
-	ok = find_managed(self, kind, title_id, &before, error);
-	if (ok && before == 0) {
-		ok = axis_requests_get_defaults(self, &defaults, error);
-		if (ok && !axis_requests_default_of(&defaults, kind, &root_id, &profile_id)) {
-			g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_PLACEMENT,
-				kind == AXIS_REQUEST_MOVIE ? "set a library folder and a quality profile for requested movies" :
-				"set a library folder and a quality profile for requested series");
-			ok = FALSE;
+	*managed = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+static gboolean
+title_closed(
+	AxisRequests  *self,
+	gint64         title_id,
+	gboolean      *closed,
+	GError       **error
+){
+	g_autofree gchar *title = axis_requests_int_text(title_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[] = { title };
+
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM request_closed_title WHERE title_id = $1::bigint", 1, params,
+	        &result, error))
+		return FALSE;
+	*closed = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+/* What the module said of a title it did not add: a season that the series
+ * does not have and the database's failure fail the call, and anything else
+ * is the title's problem. */
+static gboolean
+module_refused(
+	AxisRequestPlaced  *placed,
+	GError             *local,
+	GError            **error
+){
+	if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_SEASON)) {
+		g_error_free(local);
+		return refuse(error, AXIS_REQUESTS_ERROR_NO_SEASON, "the series has no such season");
+	}
+	if (is_database_error(local)) {
+		g_propagate_error(error, local);
+		return FALSE;
+	}
+	placed->problem = sentence(local->message);
+	g_error_free(local);
+	return TRUE;
+}
+
+/* The series of @decided, whose row is @placed's managed_id (0: it has none
+ * yet): added with its seasons, or its seasons taken.  One transaction either
+ * way, so that a series is never left with some of them. */
+static gboolean
+place_decided_series(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	gint64                     root_id,
+	gint64                     profile_id,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+){
+	AxisTvTake take = { decided->seasons, placed->seasons, 0 };
+	GError *local = NULL;
+
+	if (placed->managed_id == 0) {
+		AxisTvSpec spec;
+
+		memset(&spec, 0, sizeof(spec));
+		spec.title_id = decided->title_id;
+		spec.root_id = root_id;
+		spec.profile_id = profile_id;
+		spec.monitor = AXIS_TV_MONITOR_NONE;
+		spec.user = decided->user;
+		spec.take = &take;
+		if (axis_tv_add(self->tv, &spec, &placed->managed_id, &local)) {
+			placed->added = TRUE;
+			placed->searches = take.searches;
+			return TRUE;
+		}
+		placed->managed_id = 0;
+		if (!g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_EXISTS))
+			return module_refused(placed, local, error);
+		/* Added by someone else in this moment: that one is it. */
+		g_clear_error(&local);
+		if (!find_managed(self, AXIS_REQUEST_SERIES, decided->title_id, &placed->managed_id, error))
+			return FALSE;
+		if (placed->managed_id == 0) {
+			placed->problem = g_strdup("The series could not be added.");
+			return TRUE;
 		}
 	}
-	if (ok) {
-		ok = kind == AXIS_REQUEST_SERIES ?
-			place_series(self, title_id, root_id, profile_id, seasons, user, NULL, managed_id, problem, error) :
-			place_movie(self, title_id, root_id, profile_id, user, managed_id, problem, error);
-	}
-	axis_requests_unlock_placing(self, lock, title_id);
-	if (!ok)
-		return FALSE;
-	if (*problem == NULL && *managed_id == 0)
-		*problem = g_strdup("It could not be added.");
-	if (was_managed != NULL)
-		*was_managed = before != 0;
+	/* No season named for a series Axis has: nothing is asked of it. */
+	if (decided->seasons == NULL)
+		return TRUE;
+	if (!axis_tv_take_seasons(self->tv, placed->managed_id, &take, decided->user, &local))
+		return module_refused(placed, local, error);
+	placed->searches = take.searches;
 	return TRUE;
+}
+
+/* What placing @decided would add and search for now. */
+static gboolean
+decided_need(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	gint64                     managed_id,
+	guint                     *titles,
+	guint                     *searches,
+	GError                   **error
+){
+	AxisTvTake take = { decided->seasons, NULL, 0 };
+	GError *local = NULL;
+
+	*titles = managed_id == 0 ? 1 : 0;
+	*searches = 0;
+	if (decided->kind == AXIS_REQUEST_MOVIE) {
+		*searches = *titles;
+		return TRUE;
+	}
+	if (managed_id == 0) {
+		*searches = decided->seasons != NULL ? decided->seasons->len : decided->n_seasons;
+		return TRUE;
+	}
+	if (decided->seasons == NULL || axis_tv_count_take(self->tv, managed_id, &take, searches, &local))
+		return TRUE;
+	if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_SEASON)) {
+		g_error_free(local);
+		return refuse(error, AXIS_REQUESTS_ERROR_NO_SEASON, "the series has no such season");
+	}
+	g_propagate_error(error, local);
+	return FALSE;
+}
+
+/* With the placing's lock of the title held. */
+static gboolean
+place_decided(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+){
+	AxisRequestDefaults defaults;
+	gint64 root_id = 0;
+	gint64 profile_id = 0;
+	gboolean closed = FALSE;
+	guint titles = 0;
+	guint searches = 0;
+
+	if (!title_closed(self, decided->title_id, &closed, error))
+		return FALSE;
+	if (closed)
+		return refuse(error, AXIS_REQUESTS_ERROR_CLOSED, "the title is closed to requests");
+	if (!find_managed(self, decided->kind, decided->title_id, &placed->managed_id, error))
+		return FALSE;
+	if (placed->managed_id == 0) {
+		if (!axis_requests_get_defaults(self, &defaults, error))
+			return FALSE;
+		if (!axis_requests_default_of(&defaults, decided->kind, &root_id, &profile_id))
+			return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, decided->kind == AXIS_REQUEST_MOVIE ?
+				"set a library folder and a quality profile for requested movies" :
+				"set a library folder and a quality profile for requested series");
+	}
+	if (!decided_need(self, decided, placed->managed_id, &titles, &searches, error))
+		return FALSE;
+	if ((titles > 0 || searches > 0) && decided->admit != NULL &&
+	    !decided->admit(titles, searches, decided->admit_data))
+		return refuse(error, AXIS_REQUESTS_ERROR_NOT_ADMITTED, "no more may be added now");
+	if (decided->kind == AXIS_REQUEST_SERIES)
+		return place_decided_series(self, decided, root_id, profile_id, placed, error);
+	if (placed->managed_id != 0)
+		return TRUE;
+	if (!place_movie(self, decided->title_id, root_id, profile_id, decided->user, &placed->managed_id, &placed->added,
+	        &placed->problem, error))
+		return FALSE;
+	placed->searches = placed->added ? 1 : 0;
+	return TRUE;
+}
+
+gboolean
+axis_requests_add_decided(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+){
+	AxisDbConn *lock;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && decided != NULL && placed != NULL, FALSE);
+	g_return_val_if_fail(decided->kind == AXIS_REQUEST_MOVIE || decided->kind == AXIS_REQUEST_SERIES, FALSE);
+
+	memset(placed, 0, sizeof(*placed));
+	placed->seasons = g_array_new(FALSE, FALSE, sizeof(gint));
+	if (!axis_requests_may_add_decided(self, decided->kind, error))
+		return FALSE;
+	/* Held until the placing is over, as an approval's is: two adds of one
+	 * title, or an add and an approval, wait for each other. */
+	lock = axis_requests_lock_placing(self, decided->title_id, error);
+	if (lock == NULL)
+		return FALSE;
+	ok = place_decided(self, decided, placed, error);
+	axis_requests_unlock_placing(self, lock, decided->title_id);
+	if (ok && placed->problem == NULL && placed->managed_id == 0)
+		placed->problem = g_strdup("It could not be added.");
+	return ok;
 }
 
 /* ── A book, added with the decision ────────────────────────────── */

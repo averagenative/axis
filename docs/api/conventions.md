@@ -35,12 +35,16 @@ administrator who made it, limited by its scope:
 | Scope | What it may call |
 | --- | --- |
 | `read` | every `GET` operation |
-| `act` | every `GET` and every `POST` operation but the three below |
-| `replace` | all of them, also `prove_profile`, `accept_folder_verdict`, and `start_conversion_run` replacing originals |
+| `add` | every `GET` operation, `add_movie` and `add_series` |
+| `act` | every `GET` and every `POST` operation but those named in the other rows |
+| `replace` | what `act` may call, and `prove_profile`, `accept_folder_verdict`, and `start_conversion_run` replacing originals |
 
 `act` never implies `replace`: replacing deletes originals, and a token may
 do it only when it was made with the scope **Read, act and replace
-originals**. An operation that may delete is marked `x-axis-destructive` in
+originals**. No scope implies `add`, and `add` implies `read` only: what it
+adds is downloaded to your disks, so a token may add titles only when it was
+made with the scope **Read and add titles**. An operation that may delete is
+marked `x-axis-destructive` in
 the description.
 
 A token ends at its expiry, and is revoked by hand, when its maker's account
@@ -56,6 +60,14 @@ waits: the throttle slows the guessing of tokens by counting wrong ones, and
 a token of 256 random bits cannot be guessed. A token has a budget of 300
 calls a minute (429 `token-limit`), and of those 30 acting calls (`POST`, 429
 `act-limit`). An acting call's row on **API access** is kept 90 days.
+
+A token also has two ceilings for any 24 hours: 100 titles added and 400
+searches started. Both are settings, on **System**, **Settings**, in the card
+**API settings**, and 0 allows none. A call that would pass one adds nothing
+and is refused with 429 `daily-limit`; its message names the setting, and
+`wait` says when there is room. Axis counts from its database, so a restart
+doesn't reset a ceiling. A call that adds nothing, such as a repeat, isn't
+counted or refused.
 
 The API refuses every request a browser sends: one with a `Cookie`, an
 `Origin` or a `Sec-Fetch-Site` header is answered 403 `browser`. No answer
@@ -91,7 +103,8 @@ it has no value.
 - Identifiers are JSON integers.
 - Times are RFC 3339 in UTC with whole seconds: `2031-03-02T09:05:00Z`.
 - Sizes are bytes, in members named `..._bytes`.
-- Words of a list are lower case. A list marked closed never grows in v1; an
+- Words of a list are lower case. A list marked closed doesn't grow in v1
+  (the list of scopes did once, see [Stability](stability.md)); an
   open one (a state, a reason) may gain words, and a client accepts a word it
   does not know.
 - A file is named relative to its library folder. No answer holds a disk's
@@ -134,6 +147,7 @@ Each operation's page lists its errors. These can come from any operation:
 | 429 | `throttled` | Too many wrong tokens from this address |
 | 429 | `token-limit` | The token's budget for a minute is spent |
 | 429 | `act-limit` | The token's budget of acting calls for a minute is spent |
+| 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie` and `add_series`) |
 | 503 | `busy` | Axis does not hold its database, or the API's queue is full |
 | 500 | `internal` | A fault of Axis; its log has it |
 
@@ -148,7 +162,7 @@ Its outcome is written when it ends.
 
 The first slice of the design (`openspec/changes/add-automation-api`) also
 plans reads and acts for titles, movies, series and downloads, long-running
-operations with `Prefer: wait`, cursors for paging, daily ceilings, notices
+operations with `Prefer: wait`, cursors for paging, a daily ceiling for grabs, notices
 under **Needs attention** for tokens, and a **Try it** form. None of these is
 built yet. An ended token keeps its name until it is revoked, though it no
 longer counts among the 16 active ones.

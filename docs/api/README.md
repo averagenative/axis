@@ -42,5 +42,5 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 
 | Operation | Method and path | Scope | What it does |
 |---|---|---|---|
-| [add_movie](add_movie.md) | `POST /api/v1/movies` | `act` | Add a movie by its TMDb number, and search for it. |
-| [add_series](add_series.md) | `POST /api/v1/series` | `act` | Add a series, or seasons of one, by its TMDb number, and search for them. |
+| [add_movie](add_movie.md) | `POST /api/v1/movies` | `add` | Add a movie by its TMDb number, and search for it. |
+| [add_series](add_series.md) | `POST /api/v1/series` | `add` | Add a series, or seasons of one, by its TMDb number, and search for them. |

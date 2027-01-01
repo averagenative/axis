@@ -162,6 +162,8 @@ axis_tv_sync_batch(gint64 n_series);
  *   work, no TheTVDB series named, an answer that did not come in time); it
  *   can be tried again, or added with TMDb's (tvdb-keys-and-default-source).
  *   Its message starts with %AXIS_TV_NO_ORDER_LEAD
+ * @AXIS_TV_ERROR_NO_SEASON: a season of an #AxisTvTake is not one of the
+ *   series, in the numbering it follows; nothing was changed
  */
 typedef enum
 {
@@ -174,7 +176,8 @@ typedef enum
 	AXIS_TV_ERROR_IN_FLIGHT,
 	AXIS_TV_ERROR_UNUSABLE,
 	AXIS_TV_ERROR_FAILED,
-	AXIS_TV_ERROR_NO_ORDER
+	AXIS_TV_ERROR_NO_ORDER,
+	AXIS_TV_ERROR_NO_SEASON
 } AxisTvError;
 
 GQuark
@@ -1675,6 +1678,29 @@ axis_tv_get_releases(
 /* ── Acting (administrators) ────────────────────────────────────── */
 
 /**
+ * AxisTvTake:
+ * @seasons: (nullable) (element-type gint): the seasons to take, each a
+ *   season of the series in the numbering it follows; %NULL: every season
+ *   but the specials
+ * @taken: (element-type gint): (out): the caller's array, filled with the
+ *   seasons switched on now, in order
+ * @searches: (out): how many searches were queued for them
+ *
+ * Seasons that another service approved (add-title-api).  A season named for
+ * the first time is monitored with its episodes, when it is not, and
+ * searched for.  One that is monitored is left as it is, each of its
+ * episodes too; and one named before (series_season.asked_at) is a repeat
+ * and is left as it is as well, so that what a person switched off since
+ * stays off.  Nothing is ever switched off.
+ */
+typedef struct
+{
+	const GArray *seasons;
+	GArray       *taken;
+	guint         searches;
+} AxisTvTake;
+
+/**
  * AxisTvSpec:
  * @title_id: the meta_title (a series)
  * @profile_id: a quality profile (0: the default)
@@ -1695,6 +1721,9 @@ axis_tv_get_releases(
  * @anime: the series is of the kind anime: an administrator ticked the box
  *   on the Add form, or the other app has it as anime.  Added by hand with no
  *   @source, it follows the numbering axis_tv_anime_source() gives
+ * @take: (nullable): seasons taken with the series, in its transaction (with
+ *   @monitor NONE): a season it does not have adds nothing
+ *   (%AXIS_TV_ERROR_NO_SEASON).  Read by axis_tv_add() only
  *
  * axis_tv_add() with no @source and no @brought_from gives a new series the
  * numbering of the setting tv.new_series_source (axis_tv_new_source()); one
@@ -1716,6 +1745,7 @@ typedef struct
 	const gchar   *source;
 	const gchar   *brought_from;
 	gboolean       anime;
+	AxisTvTake    *take;
 } AxisTvSpec;
 
 /**
@@ -2033,6 +2063,36 @@ axis_tv_files_delete(
 	AxisImportTitleFiles  **plan,
 	gboolean               *stale,
 	GError                **error
+);
+
+/**
+ * axis_tv_take_seasons:
+ * @take: what to take, and what was taken
+ * @user: who, as the history says
+ *
+ * Takes the seasons of @take for a series Axis has, and queues their
+ * searches, in one transaction: all of it or nothing.  Fails with
+ * %AXIS_TV_ERROR_NO_SEASON when a season is not one of the series, and
+ * %AXIS_TV_ERROR_NOT_FOUND for no such series.
+ */
+gboolean
+axis_tv_take_seasons(
+	AxisTv       *self,
+	gint64        series_id,
+	AxisTvTake   *take,
+	const gchar  *user,
+	GError      **error
+);
+
+/* How many seasons axis_tv_take_seasons() would take now (@count); it fails
+ * as that does.  Changes nothing. */
+gboolean
+axis_tv_count_take(
+	AxisTv            *self,
+	gint64             series_id,
+	const AxisTvTake  *take,
+	guint             *count,
+	GError           **error
 );
 
 /* A season monitored or not, with its episodes (the specials' too). */

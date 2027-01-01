@@ -32,7 +32,7 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | # | Decision | Reason |
 |---|---|---|
 | 1 | A fourth credential class, the API token, made by an administrator on the page "API access", shown once, stored as a SHA-256 hash. | The pattern of the worker's and the portal's tokens, which is reviewed. |
-| 2 | Two scopes in 1.1: "Read" and "Read and act". No scopes by area. | Two choices a person can make without reading a table. Every acting call of 1.1 is acquisition, so an area would split nothing. |
+| 2 | Two scopes in 1.1: "Read" and "Read and act" (since then `replace`, add-conversion-api, and `add`, add-title-api). No scopes by area. | Two choices a person can make without reading a table. Every acting call of 1.1 is acquisition, so an area would split nothing. |
 | 3 | A token acts as its maker, and is revoked when the maker is disabled, demoted or deleted. It survives a change of password. | The history and the audit say a person's name. A disable is often the answer to a compromise. |
 | 4 | Expiry is optional. The form preselects 90 days. | A forgotten token ends by itself. Owner's decision 3. |
 | 5 | Presented as `Authorization: Bearer` only. A token in an address is refused and revoked. | An address is written to proxies' logs, shell history and browsers' history. |
@@ -146,14 +146,14 @@ Never through the route of the main port. Give the agent a token that expires, a
 | `list_movies` | `GET /api/v1/movies?state&name&sort&limit&cursor` | read | `axis_movies_list_page()`. | No |
 | `get_movie` | `GET /api/v1/movies/{movie_id}` | read | `axis_movies_get()`, `axis_movies_get_work()`, `axis_movies_get_detail()`. | No |
 | `list_movie_releases` | `GET /api/v1/movies/{movie_id}/releases` | read | `axis_movies_get_manual()`. | No |
-| `add_movie` | `POST /api/v1/movies` | act | `axis_movies_add()`. | No (one transaction) |
+| `add_movie` | `POST /api/v1/movies` | add | `axis_requests_add_decided()` (built by add-title-api). | No |
 | `search_movie` | `POST /api/v1/movies/{movie_id}/search` | act | `axis_movies_ask_search()`, with `mode` `automatic` or `releases`. | Yes: a job |
 | `grab_movie_release` | `POST /api/v1/movies/{movie_id}/grab` | act | The profile's verdict on the release, then `axis_movies_grab()`. | Yes: blocks up to 75 s |
 | `list_series` | `GET /api/v1/series?state&name&sort&limit&cursor` | read | `axis_tv_list_counted()`; moved: the list's paging and filters from `axis-tv-web-view.c`. | No |
 | `get_series` | `GET /api/v1/series/{series_id}` | read | `axis_tv_get()`, `axis_tv_get_work()`. | No |
 | `list_episodes` | `GET /api/v1/series/{series_id}/episodes?season&state` | read | `axis_tv_get()`, with each episode's file. | No |
 | `list_series_releases` | `GET /api/v1/series/{series_id}/releases?scope&item` | read | `axis_tv_get_releases()`. | No |
-| `add_series` | `POST /api/v1/series` | act | `axis_tv_add()`. | Yes: may ask the provider for each season |
+| `add_series` | `POST /api/v1/series` | add | `axis_requests_add_decided()` (built by add-title-api). | No |
 | `search_series` | `POST /api/v1/series/{series_id}/search` | act | `axis_tv_ask_search()`, with `scope` (`series`, `season`, `episode`), `item` and `mode`. | Yes: jobs |
 | `grab_series_release` | `POST /api/v1/series/{series_id}/grab` | act | The profile's verdict, then `axis_tv_grab()`. | Yes: blocks up to 75 s |
 | `list_downloads` | `GET /api/v1/downloads?list` | read | `axis_downloads_list()` (`active`, at most 500; `recent`, at most 50). | No |
@@ -195,13 +195,13 @@ What is wanted or missing is the state filter of `list_movies`, `list_series` an
 - Every member of an object is present; `null` when it has no value.
 - Identifiers are the engine's numbers, as JSON integers of at most 2^53 - 1, as the pages' addresses use them. A request's identifier, when requests come, is the engine's 22-character public identifier. An operation's identifier is an opaque string of at most 40 characters.
 - Times are RFC 3339 in UTC with whole seconds: `2026-11-28T14:03:07Z`. Durations are whole seconds in members named `..._s`. Sizes are bytes in members named `..._bytes`. Progress is a number from 0 to 1.
-- Words from fixed lists are lower case with hyphens. A list is marked "closed" (it never grows in v1: `scope`, `kind`, `mode`) or "open" (a state or a reason, which may gain values; a client must accept a value it does not know).
+- Words from fixed lists are lower case with hyphens. A list is marked "closed" (it does not grow in v1: `kind`, `mode`, and `scope`, which the owner let grow once, by `add`, in version 1.2) or "open" (a state or a reason, which may gain values; a client must accept a value it does not know).
 - A file is named relative to its library folder, with the folder's identifier and name. No answer holds a disk's absolute path.
 
 **Errors.** One shape, the one the other two APIs use, with three optional members:
 
 ```json
-{"error": "exists", "message": "That movie is managed already.", "field": null, "wait": null, "id": 40}
+{"error": "exists", "message": "The same run is planned already; its id is given.", "field": null, "wait": null, "id": 5}
 ```
 
 `message` is Axis's own sentence and never quotes input or text from outside. `field` names the parameter or member at fault. `wait` is the seconds to wait, also sent as `Retry-After`. `id` names the object an `exists` or `in-flight` refers to. An `upstream` error adds `upstream_text`: the indexer's or the client's own words, cleaned, at most 200 characters, marked untrusted. The codes are stable in v1:
@@ -220,7 +220,7 @@ What is wanted or missing is the state filter of `list_movies`, `list_series` an
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `operation-unknown` | No such operation identifier, or one lost when the daemon stopped. |
 | 405 | `method` | A method the path does not take. |
-| 409 | `exists` | The title is managed already; `id` names it. |
+| 409 | `exists` | The same object exists already; `id` names it. (Not `add_movie` and `add_series`: they answer 200 with `added` false, add-title-api.) |
 | 409 | `in-flight` | A grab of the title is open; `id` names the operation or the grab. |
 | 409 | `not-available` | The movie is not available yet, by its minimum availability. |
 | 409 | `profile-rejected` | The title's quality profile rejects the release. |
@@ -265,8 +265,8 @@ Alternatives: a synchronous call with a long timeout (rejected: an agent's HTTP 
 
 | Call | First answer | A repeat while it runs | A repeat afterwards |
 |---|---|---|---|
-| `add_movie` | 201 with the movie | 409 `exists` with `id` | 409 `exists` with `id` |
-| `add_series` | 201, or 202 | 202 with the same operation | 409 `exists` with `id` |
+| `add_movie` | 200 with the movie, `added` true | 200 with the movie, `added` false | 200 with the movie, `added` false |
+| `add_series` | 200 with the series, `added` true | 200 with the series, `added` false | 200 with the series, `added` false; a season named for the first time is switched on |
 | `search_movie`, `search_series` | 202, or 200 when done in time | The operation of the search in hand | 200 with `asked: recent` and the last result, within the engine's `AXIS_ACQUIRE_SEARCH_AGAIN_S` |
 | `grab_*_release` | 200 with the grab, or 202 | The same operation | 409 `in-flight` while the grab is open |
 
@@ -359,8 +359,8 @@ Such a server would be a client program, like `axis-portal`: in C under `clients
 | Lists (`list_*`) | 60 a minute for a token | In memory | 429 `token-limit` |
 | Title searches that ask the provider | 30 a minute for a token, 60 in all | In memory | 429 `token-limit` |
 | Acting calls | 30 a minute for a token | In memory | 429 `token-limit` |
-| Titles added | 25 in 24 hours for a token (`api.adds_a_day`) | From `api_token_use` rows | 429 `daily-limit` |
-| Searches started | 100 in 24 hours (`api.searches_a_day`) | From rows | 429 `daily-limit` |
+| Titles added | 100 in 24 hours for a token (`api.adds_a_day`) | From `api_token_use` rows | 429 `daily-limit` |
+| Searches started | 400 in 24 hours (`api.searches_a_day`) | From rows | 429 `daily-limit` |
 | Grabs | 25 in 24 hours (`api.grabs_a_day`) | From rows | 429 `daily-limit` |
 | Work that blocks (grabs, adding a series) | 2 at once and 8 waiting, in all | The act pool | 503 `busy` |
 | All of the API's work | 4 threads and 32 waiting | The API's pool | 503 `busy` |
@@ -428,8 +428,8 @@ It **cannot**:
 
 A **"Read and act"** token can, besides:
 
-- Add movies and series, up to 25 in 24 hours, with any profile and library folder the Add form offers. Axis then searches for each by its profile and fetches it, as for any added title. A title that is on disk already is managed with its file, and a later upgrade by the profile's rules can retire that file into the recycle folder, where it is kept two days, as for any managed title.
-- Start searches, up to 100 in 24 hours, each spending indexer allowance; an automatic search may grab by the profile.
+- With a token of the scope `add`, which "act" never implies (add-title-api): add movies and series, up to 100 in 24 hours, with the profile and the library folder set for requested titles. Axis then searches for each by its profile and fetches it, as for any added title. A title that is on disk already is managed with its file, and a later upgrade by the profile's rules can retire that file into the recycle folder, where it is kept two days, as for any managed title.
+- Start searches, up to 400 in 24 hours, each spending indexer allowance; an automatic search may grab by the profile.
 - Grab a release that a release search of the same title listed and the profile accepts, up to 25 in 24 hours.
 - At most 30 acting calls a minute.
 

@@ -8,20 +8,20 @@ Add a series, or seasons of one, by its TMDb number, and search for them.
 
 | | |
 |---|---|
-| Scope | `act` |
+| Scope | `add` |
 | Area | Movies and series |
 | Effects | adds a series and searches for its seasons |
 | Destructive | no |
 | Success | 200 |
 
-For a service that takes and approves requests of its own, such as Jellyseerr: Axis adds the series as an approval of one of its own requests does, with the library folder and quality profile set for requested series and nothing monitored, then monitors the seasons given and queues their searches. A series Axis has already keeps its folder, profile and monitoring: the seasons given are switched on, never off. Calling it again is safe.
+For a service that takes and approves requests of its own, such as Jellyseerr: Axis adds the series as an approval of one of its own requests does, with the library folder and quality profile set for requested series, monitors the seasons given and queues a search for each. It does all of it or nothing. A series Axis has already keeps its folder, profile and monitoring, and added is false: a season named for the first time is switched on when it is off, and a season that an earlier call named is left as it is, so calling it again is safe and never switches on what a person switched off. Each token may add only so many titles, and start only so many searches, in 24 hours (Settings, API).
 
 ## Parameters
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `tmdb_id` | body | integer (1 to 2147483647) | yes | The series' TMDb number, as themoviedb.org's address of it has it. |
-| `seasons` | body | list (0 to 100 items) | no | The season numbers to monitor and search for, each one the series' record has (0 is the specials). Left out: every season but the specials. |
+| `seasons` | body | list (1 to 100 items) | no | The season numbers to monitor and search for (0 is the specials), each one that the series has in the numbering it follows in Axis. Left out, for a series Axis does not have: every season but the specials. Left out, for a series Axis has: none, and nothing changes. |
 
 ## Example
 
@@ -44,7 +44,7 @@ curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" \
   - `name` (text, untrusted): Its title, as the details provider gives it.
   - `year` (integer, or null): Its year, when one is known.
   - `added` (boolean): Axis added it now. False: Axis had it already, and kept its library folder and quality profile.
-  - `seasons` (list): A series: the seasons now monitored and searched for because of this call (switched on, never off). A movie: empty.
+  - `seasons` (list): A series: the seasons that this call switched on and searches for; empty when it changed nothing. A movie: empty.
   - `page` (text): Its page in Axis.
 
 ```json
@@ -72,7 +72,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `invalid` | A season the series' record does not have. |
+| 400 | `invalid` | A season that the series does not have in Axis's numbering of it. |
 | 400 | `invalid` | A value of the wrong type, out of its bounds, missing, or given twice. |
 | 400 | `token-in-address` | The request's address holds an API token. That token is revoked. |
 | 400 | `unknown-member` | A parameter or member this operation does not define. |
@@ -80,15 +80,18 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 401 | `unauthorized` | No token, a token that is not an API token, a revoked one, or one whose maker may not act now. |
 | 403 | `browser` | The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). |
 | 403 | `portal-address` | The request comes from, or for, one of the request portal's addresses. |
-| 403 | `scope` | The token may read only, or this operation replaces originals and the token may not. |
+| 403 | `scope` | The token's scope is not the one this operation needs. |
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | The details provider has no title of that kind with that number. |
 | 405 | `method` | A method the path does not take. |
-| 409 | `module-off` | The Movies or TV module is switched off. |
+| 409 | `closed` | An administrator closed the title to requests, whether Axis has it or not. |
+| 409 | `module-off` | The Requests module, or the Movies or TV module, is switched off; the message says which. |
 | 409 | `needs-placement` | Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Media, Requests, Defaults). |
-| 409 | `refused` | The Movies or TV module refused to add it; the message says why. |
+| 409 | `needs-provider-key` | No key is set for the details provider (Settings, Metadata). |
+| 409 | `refused` | The Movies or TV module refused to add it; Axis's log says why. |
 | 413 | `too-large` | The body is over 16 KiB. |
 | 415 | `content-type` | The body is not application/json. |
+| 429 | `daily-limit` | The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. |
 | 429 | `throttled` | Too many wrong tokens from this address. |
 | 429 | `token-limit` | The token's budget for a minute is spent. |
 | 500 | `internal` | A fault of Axis; the log has it. |

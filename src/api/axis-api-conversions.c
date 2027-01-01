@@ -837,7 +837,7 @@ axis_api_op_start_conversion_run(AxisApiCall *call)
 
 	/* Replacing deletes originals: the token needs the scope that act never
 	 * implies. */
-	if (replace && axis_api_call_token(call)->scope < AXIS_API_SCOPE_REPLACE) {
+	if (replace && !axis_api_scope_allows(axis_api_call_token(call)->scope, AXIS_API_SCOPE_REPLACE)) {
 		axis_api_call_error(call, 403, "scope", "Replacing deletes originals: this token may not, since it lacks "
 			"the scope \"Read, act and replace originals\".", "outcome");
 		return;
@@ -1403,7 +1403,7 @@ axis_api_op_resume_conversion_work(AxisApiCall *call)
 	/* Resuming restarts what waits; when that replaces originals (a
 	 * replacing conversion in flight, or a replacing run that runs or
 	 * waits for new files), the token needs the scope replace. */
-	if (axis_api_call_token(call)->scope < AXIS_API_SCOPE_REPLACE) {
+	if (!axis_api_scope_allows(axis_api_call_token(call)->scope, AXIS_API_SCOPE_REPLACE)) {
 		g_autoptr(AxisDbResult) result = NULL;
 		gboolean replacing = FALSE;
 

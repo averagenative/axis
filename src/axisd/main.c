@@ -18,6 +18,7 @@
 #include "check/axis-database-check.h"
 #include "acquire/axis-acquire.h"
 #include "api/axis-api.h"
+#include "api/axis-api-limits.h"
 #include "api/axis-api-tokens.h"
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-tokens.h"
@@ -1853,6 +1854,9 @@ serve(
 	/* Its page "Request portal" makes and revokes the portal's tokens. */
 	axis_requests_set_portal(requests, portal_tokens, axis_config_get_portal_port(config));
 	if (!axis_module_registry_register(registry, axis_requests_get_module(), requests, error))
+		return 1;
+	/* The API for agents and scripts: what a token may add in 24 hours. */
+	if (!axis_module_registry_register(registry, axis_api_get_module(), NULL, error))
 		return 1;
 	/* Discover: TMDb's lists of movies and series, kept and refreshed by a
 	 * job, and recommendations for what the modules above refer to; its cards

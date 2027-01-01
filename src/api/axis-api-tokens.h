@@ -81,7 +81,7 @@ typedef struct
 {
 	gint64    id;
 	gchar    *name;
-	AxisApiScope scope;	/* the widest it was given: read, act, or replace (which has act) */
+	AxisApiScope scope;	/* read, act, replace (which has act) or add (axis_api_scope_allows()) */
 	gint64    maker_id;	/* 0 when the account is gone */
 	gchar    *maker_name;
 } AxisApiTokenInfo;
@@ -230,8 +230,8 @@ axis_api_tokens_error_quark(void);
  * @maker_id: the administrator who makes it
  * @maker_name: their username
  * @name: the token's name (axis_api_token_name_valid())
- * @scope: read, act ("Read and act") or replace ("Read, act and replace
- *   originals")
+ * @scope: read, act ("Read and act"), replace ("Read, act and replace
+ *   originals") or add ("Read and add titles")
  * @days: its life in days; 0: it does not end
  * @token: (out) (transfer full): the token, to show once; free it with
  *   axis_secret_free().  Only its hash is stored

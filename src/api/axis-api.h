@@ -29,7 +29,7 @@
  *  7. The token's budget, %AXIS_API_TOKEN_CALLS_A_MINUTE calls a minute: 429
  *     "token-limit".
  *  8. The method (GET or POST, else 405 "method"), the route (404
- *     "not-found"), the scope (403 "scope"), for an acting operation the
+ *     "not-found"), the scope (403 "scope"), for any but a read the
  *     token's acting budget (%AXIS_API_TOKEN_ACTS_A_MINUTE a minute: 429
  *     "act-limit"), a POST's content type (415) and size (413), and the
  *     parameters (400 "invalid" or "unknown-member").
@@ -85,7 +85,7 @@ typedef struct
 	gpointer        conversions;	/* AxisConversions * */
 	gpointer        runs;		/* AxisConversionRuns * */
 	gpointer        compat;		/* AxisCompat * */
-	gpointer        settings;	/* AxisSettings *: the conversion settings */
+	gpointer        settings;	/* AxisSettings *: the conversion settings, and the ceilings of titles */
 	/* For add_movie and add_series (add-title-api). */
 	gpointer        requests;	/* AxisRequests * */
 	gpointer        meta;		/* AxisMeta * */
@@ -255,6 +255,51 @@ axis_api_call_error_id(
 	const gchar *message,
 	gint64       id
 );
+
+/* As axis_api_call_error(), with the seconds to wait before the call is made
+ * again, also sent as Retry-After. */
+void
+axis_api_call_error_wait(
+	AxisApiCall *call,
+	guint        status,
+	const gchar *error,
+	const gchar *message,
+	gint64       wait_s
+);
+
+/**
+ * axis_api_call_room:
+ * @titles: how many titles the call would add
+ * @searches: how many searches it would start
+ * @take: count them for the token now, before the engine is called
+ *
+ * The ceilings for 24 hours of the call's token (api/axis-api-limits.h), for
+ * an acting call.  What was taken stands until the call ends, and is then
+ * what axis_api_call_did() said: nothing, when it was not called.
+ *
+ * Returns: whether there is room; when not, the call is answered (429
+ *   "daily-limit", or 503 "busy" when the database could not say)
+ */
+gboolean
+axis_api_call_room(
+	AxisApiCall *call,
+	guint        titles,
+	guint        searches,
+	gboolean     take
+);
+
+/* What the call added and searched for. */
+void
+axis_api_call_did(
+	AxisApiCall *call,
+	guint        titles,
+	guint        searches
+);
+
+/* The database failed while the engine worked, so what it did is not known:
+ * what was taken stays counted. */
+void
+axis_api_call_did_not_say(AxisApiCall *call);
 
 /* 503 "busy", with @error written to the log (never answered). */
 void

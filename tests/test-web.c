@@ -20,6 +20,7 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+#include "api/axis-api-limits.h"
 #include "axis-test-web.h"
 #include "axis-version.h"
 #include "core/axis-module.h"
@@ -265,7 +266,7 @@ static const ModuleGetter real_modules[] = {
 	axis_web_workers_get_module, axis_web_conversions_get_module, meta_module,
 	axis_web_downloads_get_module, axis_web_imports_get_module, axis_web_indexers_get_module,
 	axis_web_quality_get_module, axis_web_identify_get_module, axis_movies_get_module, axis_tv_get_module,
-	axis_requests_get_module, axis_web_discover_get_module, axis_web_arr_get_module,
+	axis_requests_get_module, axis_api_get_module, axis_web_discover_get_module, axis_web_arr_get_module,
 	axis_web_youtube_get_module, axis_web_ready_get_module, axis_web_setup_get_module,
 	axis_web_plugins_get_module
 };
