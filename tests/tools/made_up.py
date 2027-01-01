@@ -139,6 +139,9 @@ NAMED_HOSTS = (
     # The details provider of music and its covers (add-music-module): MusicBrainz
     # and the Cover Art Archive, whose covers are served from archive.org too.
     "musicbrainz.org", "coverartarchive.org",
+    # Soulseek, whose rules the card and the guide quote and link to
+    # (add-music-module, stage 8).
+    "slsknet.org",
     # The status page that the card of Library Genesis links to: it shows which
     # addresses answer, so that the project names none.
     "open-slum.org",

@@ -525,6 +525,12 @@ axis_download_conn_set_folder_checked(AxisDownloadConn *conn)
 	conn->slot->folder_maps = g_atomic_int_get(&conn->owner->maps_changed);
 }
 
+void
+axis_download_conn_set_had_part(AxisDownloadConn *conn)
+{
+	conn->had_part = TRUE;
+}
+
 gboolean
 axis_download_conn_post_within(
 	AxisDownloadConn    *conn,

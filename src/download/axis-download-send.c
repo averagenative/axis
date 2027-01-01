@@ -137,6 +137,7 @@ typedef struct
 	const gchar               *known_ref;	/* recorded before it was sent; NULL: what the client answers */
 	gchar                     *client_ref;
 	guint                      last_status;
+	gboolean                   had_part;
 } AddCall;
 
 static gboolean
@@ -154,6 +155,7 @@ add_call(
 	ok = kind->add(kind, conn, call->release, target->info->category, target->info->priority, &call->client_ref,
 		error);
 	call->last_status = axis_download_conn_get_last_status(conn);
+	call->had_part = conn->had_part;
 	if (ok && !axis_download_ref_valid(call->client_ref)) {
 		g_clear_pointer(&call->client_ref, g_free);
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREADABLE,
@@ -309,6 +311,33 @@ record_outcome(
 	return axis_db_pool_exec(self->pool,
 		"UPDATE download SET problem = $2::text, updated_at = now() WHERE id = $1::bigint AND state = 'sending'", 2,
 		params, NULL, error);
+}
+
+/* Whether a try that ended with @failure leaves no record: it is made again
+ * later, and the client had nothing of it. */
+static gboolean
+forgotten(
+	const AxisDownloadRequest *request,
+	const AddCall             *call,
+	const GError              *failure
+){
+	return request->forget_untaken && !call->had_part &&
+		(g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY) ||
+		 g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
+		 g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH));
+}
+
+static gboolean
+forget_record(
+	AxisDownloads  *self,
+	gint64          id,
+	GError        **error
+){
+	g_autofree gchar *id_text = axis_download_int_text(id);
+	const gchar *params[1] = { id_text };
+
+	return axis_db_pool_exec(self->pool, "DELETE FROM download WHERE id = $1::bigint AND state = 'sending'", 1, params,
+		NULL, error);
 }
 
 /* Has the tracking job look at @client_id within seconds, not at its next
@@ -510,8 +539,14 @@ axis_downloads_add(
 		g_autofree gchar *text = g_strdup_printf("Not sent: %s", local->message);
 		g_autoptr(GError) written = NULL;
 
-		if (!record_outcome(self, id, NULL, text, NULL, &written))
-			g_warning("downloads: download %" G_GINT64_FORMAT " could not be marked failed: %s", id, written->message);
+		if (forgotten(request, &call, local) && forget_record(self, id, &written)) {
+			if (download_id != NULL)
+				*download_id = 0;
+		} else {
+			g_clear_error(&written);
+			if (!record_outcome(self, id, NULL, text, NULL, &written))
+				g_warning("downloads: download %" G_GINT64_FORMAT " could not be marked failed: %s", id, written->message);
+		}
 		/* Set up so that it takes nothing of Axis's: the client is not
 		 * working, said at once, until a check finds it set up. */
 		if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP))
@@ -1500,6 +1535,65 @@ remove_recorded(
 	if (folder != NULL)
 		return note_folder_end(self, download_id, folder_end, error);
 	notify_one(self, download_id);
+	return TRUE;
+}
+
+gboolean
+axis_downloads_claim_removal(
+	AxisDbConn   *conn,
+	gint64        download_id,
+	const gchar  *unwanted,
+	gboolean     *claimed,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) done = NULL;
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	g_autofree gchar *sql = g_strdup_printf("UPDATE download d SET removing_at = now() WHERE d.id = $1::bigint"
+		" AND d.protocol = 'soulseek'%s%s RETURNING d.id", unwanted != NULL ? " AND " : "", unwanted != NULL ? unwanted : "");
+	const gchar *params[1] = { id_text };
+
+	*claimed = FALSE;
+	/* (An import that is being opened has the record's key locked until it is
+	 * there to be seen; FOR UPDATE waits for that.) */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM download WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error) ||
+	    !axis_db_conn_exec(conn, sql, 1, params, &done, error))
+		return FALSE;
+	*claimed = axis_db_result_get_n_rows(done) > 0;
+	return TRUE;
+}
+
+gboolean
+axis_downloads_unclaim(
+	AxisDownloads  *self,
+	gint64          download_id,
+	GError        **error
+){
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	const gchar *params[1] = { id_text };
+
+	return axis_db_pool_exec(self->pool, "UPDATE download SET removing_at = NULL WHERE id = $1::bigint"
+		" AND removing_at IS NOT NULL AND state NOT IN ('removed', 'gone')", 1, params, NULL, error);
+}
+
+gboolean
+axis_downloads_removal_claimed(
+	AxisDbConn  *conn,
+	gint64       download_id,
+	gboolean    *claimed,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	g_autofree gchar *holds = axis_download_int_text(AXIS_DOWNLOAD_CLAIM_S);
+	const gchar *params[2] = { id_text, holds };
+
+	*claimed = FALSE;
+	if (!axis_db_conn_exec(conn, "SELECT coalesce(removing_at > clock_timestamp() - $2::bigint * interval '1 second', false)"
+	        " FROM download WHERE id = $1::bigint FOR SHARE", 2, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0)
+		axis_db_result_get_boolean(row, 0, 0, claimed);
 	return TRUE;
 }
 

@@ -285,6 +285,20 @@ number(
 	return text != NULL ? g_ascii_strtoll(text, NULL, 10) : -1;
 }
 
+/* A person's yes to the account of the slskd that is chosen now, as the page gives
+ * it: read first, then confirmed as it was read. */
+static gboolean
+confirm_account(
+	AxisMusic  *music,
+	GError    **error
+){
+	g_autoptr(AxisMusicSoulseek) shown = NULL;
+	gboolean confirmed = FALSE;
+
+	return axis_music_soulseek_get(music, &shown, error) &&
+		axis_music_soulseek_confirm_account(music, shown, "root", &confirmed, error) && confirmed;
+}
+
 /* Switched on, the client chosen and its account confirmed. */
 static void
 ready(
@@ -297,7 +311,7 @@ ready(
 	if (schedule)
 		set(fx, AXIS_MUSIC_SETTING_SOULSEEK_SCHEDULE, "true");
 	g_assert_true(axis_music_soulseek_choose_client(fx->music, fx->client_id, &error));
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_no_error(error);
 }
 

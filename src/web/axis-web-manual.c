@@ -94,6 +94,8 @@ axis_web_manual_read_clear(AxisWebManualRead *read)
 	g_clear_pointer(&read->candidates, g_ptr_array_unref);
 	g_clear_pointer(&read->holds, g_ptr_array_unref);
 	g_clear_pointer(&read->where, g_ptr_array_unref);
+	g_clear_pointer(&read->names, g_ptr_array_unref);
+	g_clear_pointer(&read->notes, g_ptr_array_unref);
 	if (read->more != NULL && read->more_free != NULL)
 		read->more_free(read->more);
 	memset(read, 0, sizeof(*read));
@@ -525,6 +527,8 @@ typedef struct
 	const AxisAcquireCandidate *c;
 	const gchar                *holds;
 	const gchar                *where;	/* (nullable) in place of its indexer */
+	const gchar                *name;	/* (nullable) in place of its name */
+	const gchar                *notes;	/* (nullable) lines below it */
 	AxisAcquireGroup            group;
 	gint                        quality;	/* the ladder's order, -1 unknown */
 	gboolean                    force;		/* ruled out, and offered Grab it by force */
@@ -926,9 +930,17 @@ release_row(
 		if (said != NULL)
 			ADD(name, said);
 	}
-	ADD(bdi, axis_web_breakable(c->name));
+	ADD(bdi, axis_web_breakable(row->name != NULL ? row->name : c->name));
+	if (row->name != NULL)
+		htmx_element_set_attribute(HTMX_ELEMENT(bdi), "title", c->name);
 	ADD(name, bdi);
 	htmx_element_add_class(HTMX_ELEMENT(list), "release-reasons");
+	if (row->notes != NULL) {
+		g_auto(GStrv) lines = g_strsplit(row->notes, "\n", -1);
+
+		for (i = 0; lines[i] != NULL; i++)
+			add_reason(list, "reason-note", lines[i]);
+	}
 	for (i = 0; i < c->reasons->len; i++) {
 		const AxisAcquireReason *r = g_ptr_array_index(c->reasons, i);
 		g_autofree gchar *css = g_strdup_printf("reason-%s", r->kind != NULL ? r->kind : "profile");
@@ -971,6 +983,9 @@ release_row(
 
 		htmx_node_set_text_content(HTMX_NODE(indexer), row->where != NULL ? row->where : c->indexer != NULL ? c->indexer :
 			"An indexer");
+		/* (A stranger's name: kept apart from the text around it.) */
+		if (row->where != NULL)
+			htmx_element_set_attribute(HTMX_ELEMENT(indexer), "dir", "auto");
 		htmx_element_add_class(HTMX_ELEMENT(detail), "range-detail");
 		htmx_node_set_text_content(HTMX_NODE(detail), where);
 		ADD(cell, indexer);
@@ -1056,6 +1071,8 @@ results_card(
 		row->c = c;
 		row->holds = read->holds != NULL && i < read->holds->len ? g_ptr_array_index(read->holds, i) : NULL;
 		row->where = read->where != NULL && i < read->where->len ? g_ptr_array_index(read->where, i) : NULL;
+		row->name = read->names != NULL && i < read->names->len ? g_ptr_array_index(read->names, i) : NULL;
+		row->notes = read->notes != NULL && i < read->notes->len ? g_ptr_array_index(read->notes, i) : NULL;
 		row->group = axis_acquire_candidate_group(c);
 		row->quality = quality_order(work->reg, c->quality);
 		row->force = row->group == AXIS_ACQUIRE_GROUP_RULED_OUT && forceable(work, c);

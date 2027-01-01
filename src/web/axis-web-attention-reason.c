@@ -115,6 +115,13 @@
 #define PROBE_MUSIC_FOLLOW "SELECT ar.name, CASE WHEN f.failures > 0 THEN 'failing' ELSE 'ok' END" \
 	" FROM music_follow f JOIN meta_music_artist ar ON ar.id = f.artist_id WHERE f.id = $1::bigint"
 
+/* Soulseek's source (the Music module, stage 8), by the id of its one row.  It
+ * has no name.  "off" when a person switched it off, "stopped" while the stop
+ * stands, else "on". */
+#define PROBE_SOULSEEK "SELECT NULL::text, CASE WHEN NOT coalesce((SELECT s.value = 'true'::jsonb FROM setting s" \
+	" WHERE s.key = 'music.soulseek'), false) THEN 'off' WHEN x.stopped_at IS NOT NULL THEN 'stopped' ELSE 'on' END" \
+	" FROM music_soulseek_source x WHERE x.id = $1::bigint"
+
 /* A run of Fix tags (the Music module, stage 6), by its id.  It has no name.
  * "goes_on" while it does, "later" when another one began, or went on, after
  * it, else "over". */
@@ -592,6 +599,21 @@ music_follow(
 	if (state_is(end, "ok"))
 		return say("Axis read %s at MusicBrainz again.", artist);
 	return say("%s no longer needs attention.", artist);
+}
+
+/* Soulseek was stopped (the Music module, stage 8): a person switched it on
+ * again after the stop, or off. */
+static gchar *
+music_soulseek(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	(void)alone;
+	if (state_is(end, "off"))
+		return g_strdup("Search Soulseek was switched off.");
+	if (state_is(end, "on"))
+		return g_strdup("Soulseek was switched on again.");
+	return g_strdup("Axis no longer tells you that Soulseek is stopped.");
 }
 
 /* The last run of Fix tags ended (the Music module, stage 6): another one
@@ -1403,6 +1425,8 @@ static const Kind catalogue[] = {
 	{ { "music.rename_part", "the runs of Rename albums", NULL, ALONE }, NULL,
 	  "That album is not one that Axis renamed in part now%s.",
 	  "Axis no longer checks for albums that Axis renamed in part", NULL, NULL },
+	{ { "music.soulseek", "the stop of Soulseek", PROBE_SOULSEEK, ALONE }, music_soulseek, NULL,
+	  "Axis no longer checks whether Soulseek is stopped", NULL, NULL },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,

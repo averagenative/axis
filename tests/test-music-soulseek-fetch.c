@@ -20,6 +20,7 @@
 #include "axis-test-soulseek.h"
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies-private.h"
+#include "modules/music/axis-music-private.h"
 #include "modules/music/axis-music-soulseek-folder.h"
 #include "modules/music/axis-music-soulseek-private.h"
 #include "modules/tv/axis-tv-private.h"
@@ -2816,10 +2817,13 @@ test_setup(Fixture *fx, gconstpointer data)
 		(void)turn(fx);
 	}
 	assert_fetch(fx, "queued setup");
-	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 1);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 0);
+	g_assert_cmpint(number(fx, "SELECT last_value FROM download_id_seq"), ==, 1);
 	step(fx, 3 * MINUTE);
 	(void)turn(fx);
-	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 2);
+	g_assert_cmpint(number(fx, "SELECT last_value FROM download_id_seq"), ==, 2);
+	/* (A try of which slskd had nothing leaves no record of a download.) */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 0);
 	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'not_sent'");
 	(void)turn(fx);
 	assert_search(fx, id, "retry", "no_client");
@@ -3569,8 +3573,9 @@ test_busy_day(Fixture *fx, gconstpointer data)
 		number(fx, "SELECT count(*) FROM download d JOIN music_grab g ON g.download_id = d.id"),
 		number(fx, "SELECT count(*) FROM download WHERE finished_at IS NULL OR state <> 'failed'"));
 	assert_nothing_held(fx);
-	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), <=, 96);
-	g_assert_cmpint(number(fx, "SELECT count(*) FROM download d JOIN music_grab g ON g.download_id = d.id"), ==, 0);
+	/* Nobody was asked for anything: no record of a download that was not sent. */
+	g_assert_cmpuint(batches(fx), >, 90);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 0);
 }
 
 /* A person gave the download to another album, which has a part of it: what is
@@ -3721,6 +3726,22 @@ test_refused_later_disc(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(number(fx, "SELECT fetch_failures FROM music_soulseek_source"), ==, 1);
 }
 
+/* A try of which slskd had a disc, and that it ends as no fault of a release's,
+ * keeps its record: what slskd makes of that disc later is looked for by it. */
+static void
+test_r3_part_recorded(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .discs = 3 };
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)grabbed_from(fx, &one, 1, "manual", "peer one:");
+	axis_test_slskd_plan(fx->slskd, 201, -1, NULL);
+	axis_test_slskd_plan(fx->slskd, 401, -2, NULL);
+	go(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download"), ==, 1);
+}
+
 /* slskd that says that a peer is offline works: its failures before are not in a
  * row with the next. */
 static void
@@ -3865,6 +3886,586 @@ test_removed_left(Fixture *fx, gconstpointer data)
 
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/music/soulseek/" name, Fixture, NULL, func)
 
+/* ── The third review ───────────────────────────────────────────── */
+
+/* What the files are cannot be recorded: nothing goes, and a retry ends as the
+ * first try would have. */
+static void
+test_r3_not_noted(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .ext = "mp3", .kbps = 247 };
+	g_autofree gchar *made = g_build_filename(fx->t->dir, "made", NULL);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *then = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_log_set_always_fatal(G_LOG_FATAL_MASK);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name = 'MP3 first'),"
+		" waiting_since = now() - interval '8 days'");
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	(void)answered(fx, id, "manual");
+	take(fx, id, "peer one:");
+	go(fx);
+	make_songs(made, "mp3-160", "Copperfen Nights", 0, 12);
+	arrive(fx, made);
+	axis_test_db_exec(fx->t->db, "ALTER TABLE music_soulseek_fetch ADD CONSTRAINT made_up CHECK (found_format IS NULL)");
+	said = import(fx);
+	g_assert_true(g_str_has_prefix(said, "blocked music_not_noted"));
+	assert_grab(fx, "open");
+	assert_nothing_held(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE state = 'completed'"), ==, 1);
+	axis_test_db_exec(fx->t->db, "ALTER TABLE music_soulseek_fetch DROP CONSTRAINT made_up");
+	g_assert_true(axis_import_act(fx->import, number(fx, "SELECT max(id) FROM import"), AXIS_IMPORT_ACT_RETRY, -1, 0, "root",
+		NULL, &error));
+	g_assert_no_error(error);
+	then = import(fx);
+	g_assert_true(g_str_has_prefix(then, "dismissed refused"));
+	assert_nothing_held(fx);
+	take(fx, id, "peer one:");
+}
+
+/* Each fetch of one folder brings less than it was taken for: it is fetched
+ * twice, and then no more. */
+static void
+test_r3_ever_less(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .ext = "mp3", .kbps = 325 };
+	static const gchar *const made_as[] = { "mp3-256", "mp3-160" };
+	gint64 id = copperfen(fx);
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	axis_test_db_exec(fx->t->db, "UPDATE music_profile SET formats = ARRAY['MP3 320', 'MP3 V0', 'MP3 V2'], preferred = 3,"
+		" kept_as = ARRAY['fetched', 'fetched', 'fetched'], wait_days = 0 WHERE name = 'Lossless'");
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	(void)answered(fx, id, "manual");
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *name = g_strdup_printf("made%u", i);
+		g_autofree gchar *made = g_build_filename(fx->t->dir, name, NULL);
+		g_autofree gchar *said = NULL;
+
+		take(fx, id, "peer one:");
+		go(fx);
+		make_songs(made, made_as[i], "Copperfen Nights", 0, 12);
+		arrive(fx, made);
+		said = import(fx);
+		g_assert_true(g_str_has_prefix(said, "dismissed refused"));
+		assert_blocked(fx, i == 0 ? "" : "never");
+	}
+	/* Not a third time. */
+	g_free(search(fx, id, "retry"));
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab"), ==, 2);
+	g_assert_cmpint(uses(fx, "fetch"), ==, 2);
+	assert_strike(fx, "");
+}
+
+/* What one peer's folder was says nothing of another's of the same path, nor of
+ * another folder of the same peer. */
+static void
+test_r3_own_folder_only(Fixture *fx, gconstpointer data)
+{
+	const Offer peers[] = { { .user = "peer one", .ext = "mp3", .kbps = 247, .speed = 9 }, { .user = "peer two", .ext = "mp3",
+		.kbps = 247, .speed = 1 }, { .user = "peer one2", .folder = "Other Copperfen Nights", .ext = "mp3", .kbps = 247 } };
+	g_autofree gchar *is = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name = 'MP3 first'),"
+		" waiting_since = now() - interval '8 days'");
+	ready_to_fetch(fx, FALSE);
+	offers(fx, peers, G_N_ELEMENTS(peers));
+	(void)answered(fx, id, "manual");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_soulseek_fetch (username, folder_key, person, state, format, ended_at,"
+		" found_format, found_kbps) SELECT username, key, true, 'sent', 'mp3_v0', now(), 'mp3', 160 FROM music_soulseek_folder"
+		" WHERE username = 'peer one'");
+	take(fx, id, "peer two:");
+	is = q(fx, "SELECT format FROM music_soulseek_fetch ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(is, ==, "mp3_v0");
+}
+
+/* A person gives the download of a removed album to another while slskd is being
+ * asked to let go of it: after the last look, before the folder goes.  They are
+ * told so, and no import is opened that would lose its files.  @data: slskd does
+ * not let go of it, and then the person has it. */
+static Fixture *racing;
+static gint64 race_album;
+static gint64 race_import;
+static gchar *race_said;
+static gboolean race_fails;
+
+static gboolean
+race_remove(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const gchar                 *client_ref,
+	gboolean                     delete_data,
+	GError                     **error
+){
+	const AxisDownloadKindInfo *own = axis_download_slskd_kind();
+
+	(void)self;
+	if (racing != NULL && race_album != 0 && race_said == NULL) {
+		AxisImportManualSpec spec;
+		g_autoptr(GError) local = NULL;
+
+		memset(&spec, 0, sizeof(spec));
+		spec.module = "music";
+		spec.owner_id = race_album;
+		spec.download_id = number(racing, "SELECT max(id) FROM download");
+		spec.position = -1;
+		spec.user = "root";
+		g_assert_false(axis_import_manual(racing->import, &spec, &race_import, &local));
+		g_assert_error(local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY);
+		race_said = g_strdup(local->message);
+	}
+	if (race_fails) {
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREACHABLE, "slskd did not answer");
+		return FALSE;
+	}
+	return own->remove(own, conn, client_ref, delete_data, error);
+}
+
+static void
+test_r3_given_while_removed(Fixture *fx, gconstpointer data)
+{
+	static AxisDownloadKindInfo kind;
+	const Offer one = { .user = "peer one" };
+	g_autofree gchar *made = g_build_filename(fx->t->dir, "made", NULL);
+	g_autofree gchar *said = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMusicAdd add;
+	AxisImportReport report;
+	AxisImportManualSpec spec;
+	gint64 id;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	racing = fx;
+	race_album = race_import = 0;
+	race_fails = data != NULL;
+	ready_to_fetch(fx, FALSE);
+	id = sent_from(fx, &one, 1);
+	make_songs(made, "flac", "Copperfen Nights", 0, 12);
+	arrive(fx, made);
+	follow(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE state = 'completed'"), ==, 1);
+	g_assert_true(axis_music_remove(fx->music, id, "root", &error));
+	g_assert_no_error(error);
+	/* The same album, added again. */
+	memset(&add, 0, sizeof(add));
+	add.title_id = number(fx, "SELECT id FROM meta_title WHERE kind = 'album' AND provider_id = '" AXIS_TEST_MB_B1 "'");
+	add.root_id = fx->root_id;
+	add.profile_id = number(fx, "SELECT id FROM music_profile WHERE name = 'Lossless'");
+	g_assert_true(axis_music_add(fx->music, &add, "root", &race_album, &error));
+	g_assert_no_error(error);
+	/* (Only now: a search goes through slskd's own kind alone.) */
+	kind = *axis_download_slskd_kind();
+	kind.remove = race_remove;
+	axis_downloads_drop_kind(fx->downloads, axis_download_slskd_kind());
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &kind, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < 3 && race_said == NULL; i++)
+		after(fx, MINUTE);
+	racing = NULL;
+	g_assert_nonnull(race_said);
+	g_test_message("the person was told: %s", race_said);
+	g_assert_nonnull(strstr(race_said, "Axis is deleting that download now"));
+	g_clear_pointer(&race_said, g_free);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM import WHERE kind = 'manual'"), ==, 0);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE removing_at IS NOT NULL"), ==, race_fails ? 0 : 1);
+	if (!race_fails) {
+		g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE state = 'removed'"), ==, 1);
+		return;
+	}
+	memset(&spec, 0, sizeof(spec));
+	spec.module = "music";
+	spec.owner_id = race_album;
+	spec.download_id = number(fx, "SELECT max(id) FROM download");
+	spec.position = -1;
+	spec.user = "root";
+	g_assert_true(axis_import_manual(fx->import, &spec, &race_import, &error));
+	g_assert_no_error(error);
+	/* (And from then on it is the person's.) */
+	after(fx, MINUTE);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run(fx->import, race_import, NULL, &report, &error));
+	g_assert_no_error(error);
+	said = q(fx, "SELECT state || ' ' || coalesce(reason, '-') || ': ' || coalesce(reason_text, '') FROM import WHERE id = %"
+		G_GINT64_FORMAT, race_import);
+	g_test_message("the person's import: %s; songs filed %" G_GINT64_FORMAT, said, number(fx, "SELECT count(*) FROM music_file"));
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_file"), ==, 12);
+}
+
+typedef struct
+{
+	Fixture  *fx;
+	gint64    download_id;
+	gboolean  claimed;
+	gint      done;
+} Claimer;
+
+static gpointer
+claim_thread(gpointer data)
+{
+	Claimer *c = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(axis_downloads_get_pool(c->fx->downloads), &error);
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_downloads_claim_removal(conn, c->download_id, "NOT EXISTS (SELECT 1 FROM import i WHERE"
+		" i.download_id = d.id AND i.state <> 'dismissed')", &c->claimed, &error));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(axis_downloads_get_pool(c->fx->downloads), conn);
+	g_atomic_int_set(&c->done, 1);
+	return NULL;
+}
+
+static gpointer
+open_thread(gpointer data)
+{
+	Claimer *c = data;
+	AxisImportManualSpec spec;
+	g_autoptr(GError) error = NULL;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.module = "music";
+	spec.owner_id = number(c->fx, "SELECT max(id) FROM music_album");
+	spec.download_id = c->download_id;
+	spec.position = -1;
+	spec.user = "root";
+	c->claimed = !axis_import_manual(c->fx->import, &spec, NULL, &error);
+	if (c->claimed)
+		g_assert_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY);
+	else
+		g_assert_no_error(error);
+	g_atomic_int_set(&c->done, 1);
+	return NULL;
+}
+
+/* The claim and the opening of an import, each while the other's transaction is
+ * open: the second waits for the first, and sees it. */
+static void
+test_r3_claim_waits(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	g_autoptr(GError) error = NULL;
+	AxisImportManualSpec spec;
+	Claimer c = { fx, 0, FALSE, 0 };
+	GThread *thread;
+	AxisDbConn *conn;
+	gint64 opened = 0;
+	gboolean claimed = FALSE;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	axis_test_slskd_succeed_all(fx->slskd, TRUE);
+	follow(fx);
+	axis_test_db_exec(fx->t->db, "DELETE FROM import");
+	c.download_id = number(fx, "SELECT max(id) FROM download WHERE state = 'completed'");
+	g_assert_cmpint(c.download_id, >, 0);
+	memset(&spec, 0, sizeof(spec));
+	spec.module = "music";
+	spec.owner_id = number(fx, "SELECT max(id) FROM music_album");
+	spec.download_id = c.download_id;
+	spec.position = -1;
+	spec.user = "root";
+
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_import_manual_on(fx->import, conn, &spec, &opened, &error));
+	g_assert_no_error(error);
+	thread = g_thread_new("claim", claim_thread, &c);
+	g_usleep(G_USEC_PER_SEC / 2);
+	g_assert_cmpint(g_atomic_int_get(&c.done), ==, 0);
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_thread_join(thread);
+	g_assert_false(c.claimed);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE removing_at IS NOT NULL"), ==, 0);
+
+	axis_test_db_exec(fx->t->db, "DELETE FROM import");
+	c.done = 0;
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_downloads_claim_removal(conn, c.download_id, NULL, &claimed, &error));
+	g_assert_true(claimed);
+	thread = g_thread_new("open", open_thread, &c);
+	g_usleep(G_USEC_PER_SEC / 2);
+	g_assert_cmpint(g_atomic_int_get(&c.done), ==, 0);
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_thread_join(thread);
+	g_assert_true(c.claimed);
+	g_assert_no_error(error);
+	/* Nor does the follower ask for an import of it. */
+	{
+		gint64 asked = 0;
+		gboolean created = TRUE;
+
+		g_assert_true(axis_db_conn_begin(conn, &error));
+		g_assert_true(axis_import_request(fx->import, conn, "music", c.download_id, &asked, &created, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_db_conn_rollback(conn, &error));
+		g_assert_cmpint(asked, ==, 0);
+		g_assert_false(created);
+	}
+	axis_db_pool_release(pool, conn);
+
+	/* A claim that Axis's stop left ends by itself. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '59 minutes'");
+	(void)open_thread(&c);
+	g_assert_true(c.claimed);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '61 minutes'");
+	(void)open_thread(&c);
+	g_assert_false(c.claimed);
+}
+
+/* The follower asks for an import while the claim's transaction
+ * is still open. */
+static gpointer
+request_thread(gpointer data)
+{
+	Claimer *c = data;
+	AxisDbPool *pool = axis_downloads_get_pool(c->fx->downloads);
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(pool, &error);
+	gint64 asked = 0;
+	gboolean created = FALSE;
+
+	g_assert_true(axis_import_request(c->fx->import, conn, "music", c->download_id, &asked, &created, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(pool, conn);
+	c->claimed = !created;
+	g_atomic_int_set(&c->done, 1);
+	return NULL;
+}
+
+static void
+test_request_while_claimed(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	g_autoptr(GError) error = NULL;
+	Claimer c = { fx, 0, FALSE, 0 };
+	GThread *thread;
+	AxisDbConn *conn;
+	gboolean claimed = FALSE;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	axis_test_slskd_succeed_all(fx->slskd, TRUE);
+	follow(fx);
+	axis_test_db_exec(fx->t->db, "DELETE FROM import");
+	c.download_id = number(fx, "SELECT max(id) FROM download WHERE state = 'completed'");
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_downloads_claim_removal(conn, c.download_id, NULL, &claimed, &error));
+	g_assert_true(claimed);
+	thread = g_thread_new("request", request_thread, &c);
+	g_usleep(G_USEC_PER_SEC / 2);
+	g_test_message("the request waits for the claim: %d", !g_atomic_int_get(&c.done));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_thread_join(thread);
+	axis_db_pool_release(pool, conn);
+	g_assert_no_error(error);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download d JOIN import i ON i.download_id = d.id WHERE d.removing_at IS NOT"
+		" NULL AND i.state = 'waiting'"), ==, 0);
+	/* A claim that Axis's stop left ends by itself. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '59 minutes'");
+	(void)request_thread(&c);
+	g_assert_true(c.claimed);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '61 minutes'");
+	(void)request_thread(&c);
+	g_assert_false(c.claimed);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM import WHERE state = 'waiting' AND kind = 'auto'"), ==, 1);
+}
+
+/* Every other download of every module opens its import as it did before there
+ * was a claim: it neither looks for one nor waits for whoever writes the
+ * record meanwhile. */
+static void
+test_request_of_others(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const modules[] = { "movies", "tv", "books", "music" };
+	static const gchar *const protocols[] = { "usenet", "torrent" };
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *writer = axis_db_pool_acquire(pool, &error);
+	AxisDbConn *conn = axis_db_pool_acquire(pool, &error);
+	guint i;
+
+	(void)data;
+	g_assert_true(axis_db_conn_exec(conn, "SET lock_timeout = '2s'", 0, NULL, NULL, &error));
+	for (i = 0; i < G_N_ELEMENTS(modules) * G_N_ELEMENTS(protocols); i++) {
+		const gchar *module = modules[i / 2];
+		g_autofree gchar *sql = g_strdup_printf("WITH d AS (INSERT INTO download (client_id, client_name, client_ref, state,"
+			" source, protocol, module, release_name, title_label, volume_id, rel_path, completed_at) SELECT"
+			" %" G_GINT64_FORMAT ", 'made up', 'ref-%u', 'completed', 'file', '%s', '%s', 'Made.Up.%u', 'Made Up %u',"
+			" (SELECT min(id) FROM volume), 'made/%u', now() RETURNING id) SELECT id FROM d", fx->client_id, i,
+			protocols[i % 2], module, i, i, i);
+		g_autofree gchar *row = NULL;
+		g_autofree gchar *want = NULL;
+		gint64 id = number(fx, sql);
+		g_autofree gchar *held = g_strdup_printf("UPDATE download SET progress_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		g_autofree gchar *read = g_strdup_printf("SELECT concat_ws(' ', module, protocol, kind, state, release_name,"
+			" title_label, source_path) FROM import WHERE download_id = %" G_GINT64_FORMAT, id);
+		gint64 asked = 0;
+		gboolean created = FALSE;
+
+		g_assert_cmpint(id, >, 0);
+		g_assert_true(axis_db_conn_begin(writer, &error));
+		g_assert_true(axis_db_conn_exec(writer, held, 0, NULL, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_import_request(fx->import, conn, module, id, &asked, &created, &error));
+		g_assert_no_error(error);
+		g_assert_true(created);
+		g_assert_true(axis_db_conn_commit(writer, &error));
+		row = axis_test_db_query(fx->t->db, read);
+		want = g_strdup_printf("%s %s auto waiting Made.Up.%u Made Up %u made/%u", module, protocols[i % 2], i, i, i);
+		g_assert_cmpstr(row, ==, want);
+	}
+	g_assert_true(axis_db_conn_exec(conn, "RESET lock_timeout", 0, NULL, NULL, &error));
+	axis_db_pool_release(pool, writer);
+	axis_db_pool_release(pool, conn);
+	g_assert_no_error(error);
+}
+
+/* "Replace this album's files with these" with a download of Soulseek's.  @data
+ * "lesser": its files turn out to be less than it was grabbed for once the page
+ * is read (the profile changed since). */
+static void
+test_r3_replace(Fixture *fx, gconstpointer data)
+{
+	const Offer peers[] = { { .user = "peer one", .speed = 9 }, { .user = "peer two", .speed = 1 } };
+	gboolean lesser = data != NULL;
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	guint n = axis_db_pool_get_size(pool) - 1;
+	g_autofree AxisDbConn **held = g_new0(AxisDbConn *, n);
+	g_autofree gchar *made = g_build_filename(fx->t->dir, "made", NULL);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *then = NULL;
+	g_autofree gchar *found = NULL;
+	g_autoptr(AxisMusicReplace) plan = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+	gint64 took;
+	gboolean ok;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	g_log_set_always_fatal(G_LOG_FATAL_MASK);
+	ready_to_fetch(fx, FALSE);
+	id = sent_from(fx, peers, 2);
+	make_songs(made, "flac", "Copperfen Nights", 0, 12);
+	arrive(fx, made);
+	said = import(fx);
+	g_assert_true(g_str_has_prefix(said, "imported"));
+	g_free(search(fx, id, "list"));
+	/* (The album is filled while the person's grab is on its way: its songs are
+	 * put aside for the grab.) */
+	axis_test_db_exec(fx->t->db, "CREATE TABLE made_up_files AS SELECT * FROM music_file");
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file");
+	by_hand(fx, id, "peer two");
+	go(fx);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_file OVERRIDING SYSTEM VALUE SELECT * FROM made_up_files");
+	arrive(fx, made);
+	then = import(fx);
+	g_assert_true(g_str_has_prefix(then, "dismissed nothing_wanted"));
+	if (lesser) {
+		axis_test_db_exec(fx->t->db, "UPDATE music_grab SET set_aside = NULL");
+		axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_fetch SET format = 'flac_24_bit' WHERE id = (SELECT max(id) FROM"
+			" music_soulseek_fetch)");
+		axis_test_db_exec(fx->t->db, "UPDATE music_profile SET formats = ARRAY['FLAC 24-bit', 'FLAC'], preferred = 1,"
+			" kept_as = ARRAY['fetched', 'fetched'] WHERE name = 'Lossless'");
+	}
+	/* The page is read with one connection left, which it holds. */
+	for (i = 0; i < n; i++) {
+		held[i] = axis_db_pool_acquire(pool, &error);
+		g_assert_no_error(error);
+	}
+	took = g_get_monotonic_time();
+	ok = axis_music_replace_read(fx->music, number(fx, "SELECT max(id) FROM import"), &plan, &error);
+	took = (g_get_monotonic_time() - took) / 1000;
+	for (i = 0; i < n; i++)
+		axis_db_pool_release(pool, held[i]);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_nonnull(plan);
+	/* (A second connection would be waited for for 30 seconds.) */
+	g_assert_cmpint(took, <, 15000);
+	g_test_message("read in %" G_GINT64_FORMAT " ms: %s", took, plan->why != NULL ? plan->why : "can be replaced");
+	g_clear_pointer(&plan, axis_music_replace_free);
+	g_assert_true(axis_music_replace_read(fx->music, number(fx, "SELECT max(id) FROM import"), &plan, &error));
+	g_assert_no_error(error);
+	g_test_message("read again: %s", plan->why != NULL ? plan->why : "can be replaced");
+	found = q(fx, "SELECT coalesce((SELECT found_format FROM music_soulseek_fetch ORDER BY id DESC LIMIT 1), 'none')");
+	g_test_message("found_format after reading the page: %s", found);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_file"), ==, 12);
+	if (!lesser) {
+		g_autofree gchar *last = NULL;
+
+		g_assert_null(plan->why);
+		g_assert_true(axis_music_replace_confirm(fx->music, plan->import_id, plan->digest, "root", &error));
+		g_assert_no_error(error);
+		last = import(fx);
+		g_assert_true(g_str_has_prefix(last, "imported"));
+		g_assert_cmpint(number(fx, "SELECT count(*) FROM music_file"), ==, 12);
+		return;
+	}
+	g_assert_nonnull(plan->why);
+	/* Reading a page writes nothing. */
+	g_assert_cmpstr(found, ==, "none");
+}
+
+/* slskd takes the first disc and then no more, at each try: what that leaves of
+ * the day's fetches, and how often the peer is asked. */
+static void
+test_r3_busy_later_all_day(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .discs = 3 };
+	guint i;
+	guint k;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)grabbed_from(fx, &one, 1, "manual", "peer one:");
+	for (i = 0; i < 30; i++) {
+		axis_test_slskd_plan(fx->slskd, 201, -1, NULL);
+		for (k = 0; k < 3; k++)
+			axis_test_slskd_plan(fx->slskd, 429, -2, NULL);
+		watch(fx, 15);
+		(void)turn(fx);
+		g_array_set_size(fx->slskd->plans, 0);
+	}
+	g_test_message("fetches of the day used %" G_GINT64_FORMAT ", batches %u, grabs open %" G_GINT64_FORMAT, uses(fx, "fetch"),
+		batches(fx), number(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"));
+	g_assert_cmpint(uses(fx, "fetch"), ==, AXIS_MUSIC_SOULSEEK_PART_TRIES);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 0);
+	assert_problem(fx, "slskd was too busy for all its discs, 2 times");
+	assert_nothing_held(fx);
+	assert_strike(fx, "");
+	g_assert_cmpint(number(fx, "SELECT fetch_failures FROM music_soulseek_source"), ==, 1);
+	/* The next search passes over it, for the day. */
+	g_free(search(fx, number(fx, "SELECT max(id) FROM music_album"), "retry"));
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab"), ==, 1);
+	/* (slskd had the first disc each time, and may yet put its songs somewhere:
+	 * both tries keep their record.) */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download WHERE state = 'failed'"), ==, 2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3979,6 +4580,18 @@ main(int argc, char **argv)
 	ADD("refused-later-disc", test_refused_later_disc);
 	ADD("offline-between-failures", test_offline_between_failures);
 	ADD("budget-listings", test_budget_listings);
+	ADD("review3/not-noted", test_r3_not_noted);
+	ADD("review3/ever-less", test_r3_ever_less);
+	ADD("review3/own-folder-only", test_r3_own_folder_only);
+	ADD("review3/given-while-removed", test_r3_given_while_removed);
+	ADD("request-while-claimed", test_request_while_claimed);
+	ADD("request-of-others", test_request_of_others);
+	ADD("review3/claim-waits", test_r3_claim_waits);
+	AXIS_TEST_ADD_DB_CASE("/music/soulseek/review3/given-after-all", Fixture, "fails", test_r3_given_while_removed);
+	ADD("review3/part-recorded", test_r3_part_recorded);
+	ADD("review3/replace", test_r3_replace);
+	ADD("review3/busy-later-all-day", test_r3_busy_later_all_day);
+	AXIS_TEST_ADD_DB_CASE("/music/soulseek/review3/replace-lesser", Fixture, "lesser", test_r3_replace);
 	/* (AXIS_TEST_ADD_DB_CASE() has one place for its data: each of the loop needs
 	 * its own.) */
 	for (i = 0; i < G_N_ELEMENTS(lefts); i++) {

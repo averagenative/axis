@@ -270,6 +270,14 @@ axis_music_soulseek_used(
 /* A folder that slskd itself failed so often within a day is passed over. */
 #define AXIS_MUSIC_SOULSEEK_SLSKD_FAILED    2
 
+/* A folder of several discs that slskd was too busy for after the first of them
+ * is tried so often: each time its peer is asked for that disc, and it is one of
+ * the day's fetches.  Each counts as one that slskd failed. */
+#define AXIS_MUSIC_SOULSEEK_PART_TRIES      2
+
+/* A folder that so often brought less than it was fetched as is blocked. */
+#define AXIS_MUSIC_SOULSEEK_LESSER          2
+
 /* A peer that could not be reached rests so long, with this for the reason. */
 #define AXIS_MUSIC_SOULSEEK_UNREACHED_S     (60 * 60)
 #define AXIS_MUSIC_SOULSEEK_UNREACHED       "it could not be reached"

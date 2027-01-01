@@ -34,6 +34,8 @@ You need:
   and either a Torznab feed (from Jackett or Prowlarr) or one of the public
   sites Axis knows (YTS, EZTV, The Pirate Bay, LimeTorrents, TheRARBG,
   Torrents-CSV).
+- For music from Soulseek: a running slskd. It needs no indexer. See
+  [Get music from Soulseek](45-get-music-from-soulseek.md).
 - Optional: Prowlarr, if you already keep your indexers in it.
 
 For the best result, give the download client and the library the same
@@ -114,6 +116,8 @@ ask a channel of an IRC network too: see
 sources. A search for an album asks only the indexers that offer music, in
 their music categories, and The Pirate Bay in Music and FLAC: see
 [Search for an album and download it](39-find-and-download-music.md#search-for-an-album-and-download-it).
+Axis can ask Soulseek for an album too, through an slskd that you run: see
+[Get music from Soulseek](45-get-music-from-soulseek.md).
 
 A note on RARBG: the original RARBG site closed in May 2023. TheRARBG is the
 site that took up its name, with an index of its own. The address
@@ -229,7 +233,9 @@ with its indexer, size and age, and what each indexer answered.
 2. In **Add a download client**, fill in the form:
 
    - **Name**: for example `Torrents`.
-   - **Kind**: **SABnzbd**, **Deluge** or **qBittorrent**.
+   - **Kind**: **SABnzbd**, **Deluge**, **qBittorrent** or **slskd**. For
+     slskd, follow
+     [Get music from Soulseek](45-get-music-from-soulseek.md#add-slskd-to-axis).
    - **Address**: where Axis can reach the client, such as
      `http://sabnzbd:8080`, `http://deluge:8112` or
      `http://qbittorrent:8080` between containers on one network.
@@ -240,8 +246,10 @@ with its indexer, size and age, and what each indexer answered.
      For Deluge, the password of its web interface; its Label plugin must
      be on, or Axis sends nothing to Deluge and marks it **Setup needed**.
      For qBittorrent, the web interface password.
-   - **Category or label**: leave `axis`. Axis gives every download it adds
-     this category and looks at nothing else in the client. Keep it apart
+   - **Downloads folder, as slskd sees it (slskd only)**: leave it as it is
+     for the others.
+   - **Category or label**: leave it empty, and Axis uses `axis`. Axis gives
+     every download it adds this category and looks at nothing else in the client. Keep it apart
      from what Radarr and Sonarr use. Deluge takes only lower-case labels;
      with a capital letter, Axis marks Deluge **Setup needed**.
 
@@ -280,6 +288,7 @@ The note under **Working** can say:
   connects it and says so.
 - qBittorrent: "The category "axis" did not exist in qBittorrent; it was
   made."
+- slskd: whether it's logged in to Soulseek.
 - Any client: "No download of this client has finished yet, so its path
   mappings could not be checked." After a first download finishes, test
   again. The note then says whether the latest finished path maps to a

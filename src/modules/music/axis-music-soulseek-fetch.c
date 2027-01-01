@@ -89,6 +89,7 @@ typedef struct
 	gint64    sent_us;
 	gint64    progress_us;
 	gint64    updated_us;
+	gint      part_tries;	/* that slskd was too busy for after its first disc */
 } Fetch;
 
 static void
@@ -127,7 +128,7 @@ fetches_load(
 		" g.id IS NOT NULL AND g.closed_at IS NULL, g.completed_at IS NOT NULL, coalesce(g.manual, false), g.close_reason,"
 		" coalesce(g.download_id, 0), d.state, d.client_ref, coalesce(d.client_id, 0), "
 		US("coalesce(d.sent_at, d.created_at)") ", " US("coalesce(d.progress_at, d.sent_at, d.created_at)") ", "
-		US("d.updated_at") ", x.found_format IS NOT NULL FROM music_soulseek_fetch x LEFT JOIN music_grab g ON g.id = x.grab_id"
+		US("d.updated_at") ", x.found_format IS NOT NULL, x.part_tries FROM music_soulseek_fetch x LEFT JOIN music_grab g ON g.id = x.grab_id"
 		" LEFT JOIN download d ON d.id = g.download_id WHERE %s ORDER BY x.person DESC, x.id LIMIT %d", where, MAX_FETCHES);
 	guint i;
 
@@ -163,6 +164,7 @@ fetches_load(
 		f->progress_us = row_int(rows, i, 24);
 		f->updated_us = row_int(rows, i, 25);
 		f->lesser = row_bool(rows, i, 26);
+		f->part_tries = (gint)row_int(rows, i, 27);
 		g_ptr_array_add(fetches, f);
 	}
 	return g_steal_pointer(&fetches);
@@ -703,14 +705,22 @@ axis_music_soulseek_own_refusal(
 	g_autofree gchar *id = int_text(grab_id);
 	const gchar *params[1] = { id };
 
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM music_soulseek_fetch WHERE grab_id = $1::bigint AND found_format IS"
+	if (!axis_db_pool_exec(self->pool, "SELECT (SELECT count(*) FROM music_soulseek_fetch o WHERE o.folder_key = x.folder_key"
+	        "  AND o.found_format IS NOT NULL) FROM music_soulseek_fetch x WHERE x.grab_id = $1::bigint AND x.found_format IS"
 	        " NOT NULL", 1, params, &row, error))
 		return FALSE;
 	/* (No entry of the blocklist: the folder is ranked by what its files are, and
-	 * can be taken as that.) */
+	 * can be taken as that.  One that then brings less again is another at each
+	 * fetch, and is not fetched a third time.) */
 	if (axis_db_result_get_n_rows(row) > 0) {
 		own->answer = AXIS_ACQUIRE_ANSWER_GIVEN;
 		own->retry = TRUE;
+		if (row_int(row, 0, 0) >= AXIS_MUSIC_SOULSEEK_LESSER) {
+			own->block = TRUE;
+			own->reason = "refused";
+			own->text = g_strdup("Its files were less than it was offered as, and less again when it was fetched as what they "
+				"were. Axis does not fetch it again.");
+		}
 	}
 	return TRUE;
 }
@@ -992,6 +1002,28 @@ tell_left(
 	return TRUE;
 }
 
+typedef struct
+{
+	gint64   download_id;
+	gboolean claimed;
+} Orphan;
+
+/* The last look at one, and its claim, in one step: no import of it is opened
+ * from then on, and one that was opened before is seen. */
+static gboolean
+claim_orphan(
+	AxisMusic   *self,
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Orphan *orphan = data;
+
+	(void)self;
+	return axis_downloads_claim_removal(conn, orphan->download_id, ORPHAN " AND NOT EXISTS (SELECT 1 FROM import i"
+		" WHERE i.download_id = d.id AND (i.state <> 'dismissed' OR NOT " UNTOUCHED "))", &orphan->claimed, error);
+}
+
 /* The downloads of albums that were removed: nobody waits for them, and their
  * transfers and folders go.  Of one that came that is its music, so it goes only
  * when no import had to do with it; one that merely waits for an album is
@@ -1012,9 +1044,8 @@ remove_orphans(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(GError) local = NULL;
-		g_autoptr(AxisDbResult) still = NULL;
-		g_autofree gchar *id = int_text(row_int(rows, i, 0));
-		const gchar *params[1] = { id };
+		g_autoptr(GError) unclaimed = NULL;
+		Orphan orphan = { row_int(rows, i, 0), FALSE };
 		gint64 import_id = row_int(rows, i, 1);
 
 		if (import_id != 0 && (self->import == NULL || !axis_import_act(self->import, import_id, AXIS_IMPORT_ACT_DISMISS, -1,
@@ -1028,13 +1059,15 @@ remove_orphans(
 			continue;
 		}
 		/* (A person may have given it to an album since it was read.) */
-		if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download d WHERE d.id = $1::bigint AND " ORPHAN
-		        " AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = d.id AND (i.state <> 'dismissed' OR NOT "
-		        UNTOUCHED "))", 1, params, &still, error))
+		if (!axis_music_in_transaction(self, claim_orphan, &orphan, error))
 			return FALSE;
-		if (axis_db_result_get_n_rows(still) == 0)
+		if (!orphan.claimed)
 			continue;
-		if (!axis_downloads_remove(self->downloads, row_int(rows, i, 0), TRUE, &local) && passes(local)) {
+		if (!axis_downloads_remove(self->downloads, orphan.download_id, TRUE, &local) &&
+		    !axis_downloads_unclaim(self->downloads, orphan.download_id, &unclaimed))
+			/* (The claim ends by itself, after an hour.) */
+			g_message("music: the download of a removed album stays claimed for now: %s", unclaimed->message);
+		if (local != NULL && passes(local)) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;
 		}
@@ -1218,7 +1251,8 @@ waits_for_nothing(
 	return TRUE;
 }
 
-/* What a fetch waited for, in words (the column's own are for the pages). */
+/* What a fetch waited for, in words, once it is over (while it waits:
+ * axis_music_soulseek_fetch_waits()). */
 static const gchar *
 waits_text(const gchar *waits)
 {
@@ -1561,7 +1595,9 @@ again_change(
 	}
 	if (again->setup)
 		axis_music_soulseek_fetch_failed(source, TRUE, now);
-	return (again->part || axis_db_conn_exec(conn, "UPDATE music_soulseek_use l SET made = false FROM music_soulseek_use u"
+	return (again->part ? axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET part_tries = part_tries + 1"
+		" WHERE id = $1::bigint", 1, params, NULL, error) :
+		axis_db_conn_exec(conn, "UPDATE music_soulseek_use l SET made = false FROM music_soulseek_use u"
 		" WHERE u.id = $1::bigint AND (l.id = u.id OR ($2::boolean AND l.kind = 'listing' AND l.at = u.at"
 		"  AND l.search_id = u.search_id))", 2, uses, NULL, error)) &&
 		(again->waits == NULL || axis_db_conn_exec(conn, "UPDATE music_soulseek_fetch SET state = 'queued', waits = $2,"
@@ -1867,6 +1903,15 @@ send(
 	/* slskd did not take it, for nothing that is the folder's: it waits. */
 	if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY && go.ended)
 		return drop_unasked(self, take, go.why, error);
+	/* (The person who shares it is asked for the first disc at each try.) */
+	if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY_PART && f->part_tries + 1 >= AXIS_MUSIC_SOULSEEK_PART_TRIES) {
+		Again last = { take, NULL, 0, FALSE, FALSE, FALSE, TRUE };
+
+		v.fault = "slskd";
+		v.what = g_strdup_printf("slskd was too busy for all its discs, %d times", AXIS_MUSIC_SOULSEEK_PART_TRIES);
+		return axis_music_soulseek_change(self, again_change, &last, error) && conclude(self, f, &v, error) &&
+			close_grab(self, f, error);
+	}
 	if (sending.failed == AXIS_DOWNLOAD_ERROR_BUSY || sending.failed == AXIS_DOWNLOAD_ERROR_BUSY_PART ||
 	    sending.failed == AXIS_DOWNLOAD_ERROR_SETUP || sending.failed == AXIS_DOWNLOAD_ERROR_AUTH) {
 		Again again = { take, "setup", 0, FALSE, TRUE, TRUE, FALSE };

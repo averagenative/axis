@@ -32,6 +32,7 @@ You need:
 - To download albums: an indexer that offers music and a download client,
   set up as in
   [Connect indexers and download clients](03-connect-indexers-and-download-clients.md),
+  or slskd, set up as in [Get music from Soulseek](45-get-music-from-soulseek.md),
   and a library folder for Music. An album can wait without a library
   folder, but Axis searches only for an album that has one.
 
@@ -294,6 +295,7 @@ An album's state is one of these in this version:
 | --- | --- |
 | **Wanted** | Axis is to get the album's songs, and searches the indexers for it a few albums at a time. Without a library folder, it waits until it has one. |
 | **Searching** | A search of the album is queued or running. |
+| **Waiting to download** | A folder on Soulseek was chosen for it, and it waits for its turn. The page says what it waits for, such as slskd being busy. See [Get music from Soulseek](45-get-music-from-soulseek.md). |
 | **Downloading** | A release of it is at a download client. The page names the release. |
 | **To import** | The release finished downloading, and Axis is checking and filing its files. Axis searches for nothing else of the album meanwhile. |
 | **Waiting for you** | The download's import asks you a question, on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |
@@ -338,6 +340,10 @@ and Lossless, never in music videos or audiobooks:
 Among the built-in sites, The Pirate Bay is asked in its Music and FLAC
 categories, and YTS and EZTV have no music. A site definition is asked for
 an album when it has a music search.
+
+When no indexer has a release of a format that the profile prefers, Axis can
+ask Soulseek too, through an slskd that you run. It's off until you switch it
+on: see [Get music from Soulseek](45-get-music-from-soulseek.md).
 
 On an album's page, the **About this album** card has two buttons for an
 administrator, once the album has a library folder:

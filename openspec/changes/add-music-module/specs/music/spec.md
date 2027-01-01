@@ -85,7 +85,7 @@ Each album SHALL have one switch, shown as "Get the missing songs" when the albu
 - **THEN** no search is made for it, and its state is Not wanted, or Partly in library when it has songs
 
 ### Requirement: An album's state is worked out from the facts and explained
-Each managed album SHALL show one state worked out from the facts, never stored: Not out yet, Wanted, Searching, Downloading, To import, Waiting for you, In library, Partly in library, Needs attention or Not wanted. An album that needs attention SHALL say why and link to what resolves it. An album whose first release date is in the future SHALL NOT be searched for. An album that has a file for every song of its release SHALL NOT be searched again by itself, whatever its format. An album with some songs and its switch off SHALL be Partly in library, a quiet state that makes no notice.
+Each managed album SHALL show one state worked out from the facts, never stored: Not out yet, Wanted, Searching, Waiting to download, Downloading, To import, Waiting for you, In library, Partly in library, Needs attention or Not wanted. An album that needs attention SHALL say why and link to what resolves it. An album whose first release date is in the future SHALL NOT be searched for. An album that has a file for every song of its release SHALL NOT be searched again by itself, whatever its format. An album with some songs and its switch off SHALL be Partly in library, a quiet state that makes no notice.
 
 #### Scenario: Not out yet
 - **WHEN** an album is added whose first release date is next month

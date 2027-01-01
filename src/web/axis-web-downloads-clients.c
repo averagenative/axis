@@ -37,6 +37,7 @@ typedef struct
 	gchar                *base_path;
 	gchar                *category;
 	gchar                *username;	/* NULL: not in the form (a kind without one) */
+	gchar                *downloads_folder;	/* NULL: not in the form */
 	AxisDownloadPriority  priority;
 	gboolean              accept_untrusted;
 	gboolean              enabled;
@@ -51,6 +52,7 @@ values_clear(Values *values)
 	g_clear_pointer(&values->base_path, g_free);
 	g_clear_pointer(&values->category, g_free);
 	g_clear_pointer(&values->username, g_free);
+	g_clear_pointer(&values->downloads_folder, g_free);
 }
 
 static void
@@ -65,6 +67,7 @@ values_from_client(
 	values->base_path = g_strdup(client->base_path);
 	values->category = g_strdup(client->category);
 	values->username = g_strdup(client->username);
+	values->downloads_folder = g_strdup(client->downloads_folder);
 	values->priority = client->priority;
 	values->accept_untrusted = client->accept_untrusted;
 	values->enabled = client->enabled;
@@ -98,6 +101,7 @@ values_from_form(
 	values->base_path = form_text(request, "base_path", 256);
 	values->category = form_text(request, "category", 256);
 	values->username = form_text(request, "username", 512);
+	values->downloads_folder = form_text(request, "downloads_folder", 2048);
 	if (!axis_download_priority_from_string(priority, &values->priority))
 		values->priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
 	values->accept_untrusted = axis_web_storage_form_yes(request, "accept_untrusted");
@@ -211,6 +215,75 @@ secret_field(
 	return HTMX_NODE(field);
 }
 
+/* A kind that deletes no files and says nowhere where they are: slskd. */
+static gboolean
+names_its_folder(const AxisDownloadKindInfo *kind)
+{
+	return kind != NULL && kind->folder_name != NULL;
+}
+
+static HtmxNode *
+line_with_link(
+	const gchar *before,
+	const gchar *href,
+	const gchar *label,
+	const gchar *after
+){
+	HtmxNode *line = axis_web_storage_text("help", before);
+	HtmxA *link = htmx_a_new_with_href(href);
+	HtmxSpan *tail = htmx_span_new();
+
+	htmx_node_set_text_content(HTMX_NODE(link), label);
+	htmx_a_set_target(link, "_blank");
+	htmx_a_set_rel(link, "noreferrer noopener");
+	htmx_node_set_text_content(HTMX_NODE(tail), after);
+	ADD(line, link);
+	ADD(line, tail);
+	return line;
+}
+
+/* slskd's key: where it is made, and what whoever has it can do (add-music-module,
+ * design.md section 15). */
+static HtmxNode *
+slskd_key_help(gboolean open)
+{
+	static const gchar *const steps[] = {
+		"In slskd's configuration, under web.authentication.api_keys, add a key for Axis: 16 to 255 characters that you make "
+		"up at random.",
+		"Give it role: readonly. That is enough for every call Axis makes.",
+		"Give it cidr: the one address that Axis reaches slskd from, such as 192.0.2.10/32.",
+		"Put the same key in the field above."
+	};
+	HtmxNode *fold = HTMX_NODE(htmx_details_new());
+	HtmxNode *summary = HTMX_NODE(htmx_summary_new());
+	HtmxNode *list = HTMX_NODE(htmx_ol_new());
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(fold), "slskd-key");
+	htmx_details_set_open(HTMX_DETAILS(fold), open);
+	htmx_node_set_text_content(summary, "For slskd: where to get its API key, and what the key can do");
+	ADD(fold, summary);
+	for (i = 0; i < G_N_ELEMENTS(steps); i++) {
+		HtmxNode *item = HTMX_NODE(htmx_li_new());
+
+		htmx_node_set_text_content(item, steps[i]);
+		ADD(list, item);
+	}
+	ADD(fold, list);
+	ADD(fold, line_with_link("slskd says how to add one: ", AXIS_WEB_SLSKD_KEYS_URL, "API Keys, in slskd's configuration", "."));
+	ADD(fold, axis_web_storage_text("help", "Any slskd key, a read-only one too, can send messages and speak in rooms under "
+		"your Soulseek account, read your private conversations, cancel your downloads and uploads, and delete files in its "
+		"downloads folder if you let slskd do that: slskd 0.26.2 does not limit those by the key's role. Keep this key as you "
+		"keep a password. Spam sent under an account gets it banned."));
+	ADD(fold, axis_web_storage_text("help", "The real limit is cidr: allow only the address that Axis reaches slskd from. If a "
+		"reverse proxy or a VPN container's network stands between them, slskd sees that address instead, and anything behind "
+		"it can use the key. A key sent over plain http can be read by anyone on the network: use https, or limit the key to "
+		"Axis's address."));
+	ADD(fold, line_with_link("Axis uses the key for nothing but the calls listed in the guide: ", AXIS_WEB_SOULSEEK_GUIDE_URL,
+		AXIS_WEB_SOULSEEK_GUIDE_NAME, "."));
+	return fold;
+}
+
 static HtmxNode *
 plain_http_warning(void)
 {
@@ -238,6 +311,10 @@ client_form(
 	static const gchar *const priority_labels[] = { "Low", "Normal", "High", NULL };
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 	HtmxNode *back_field = axis_web_setup_return_field(back);
+	/* The kind of which the form asks the downloads folder: the client's own, or
+	 * the one that can be chosen on the form that adds one. */
+	const AxisDownloadKindInfo *folder = NULL;
+	g_autofree gchar *folder_id = g_strdup_printf("%s-downloads-folder", prefix);
 	g_autofree gchar *name_id = g_strdup_printf("%s-name", prefix);
 	g_autofree gchar *kind_id = g_strdup_printf("%s-kind", prefix);
 	g_autofree gchar *address_id = g_strdup_printf("%s-address", prefix);
@@ -260,10 +337,11 @@ client_form(
 		for (i = 0; i < axis_downloads_n_kinds(downloads); i++) {
 			const AxisDownloadKindInfo *kind = axis_downloads_kind_at(downloads, i);
 
-			/* A built-in kind's one client is Axis's own: none is added.  One
-			 * that needs its downloads folder named has no form here yet. */
-			if (kind->builtin || kind->folder_name != NULL)
+			/* A built-in kind's one client is Axis's own: none is added. */
+			if (kind->builtin)
 				continue;
+			if (names_its_folder(kind))
+				folder = kind;
 			g_ptr_array_add(names, (gpointer)kind->name);
 			g_ptr_array_add(labels, (gpointer)kind->label);
 		}
@@ -272,8 +350,10 @@ client_form(
 		ADD(form, select_field(kind_id, "Kind", "kind", (const gchar *const *)names->pdata,
 			(const gchar *const *)labels->pdata, values->kind));
 	}
+	if (!creating && values->kind != NULL && names_its_folder(axis_downloads_find_kind(downloads, values->kind)))
+		folder = axis_downloads_find_kind(downloads, values->kind);
 	ADD(form, axis_web_storage_text_field(address_id, "Address", "address", values->address,
-		"http://deluge:8112", "The client's own address: http or https, its host and port. A path goes in the base path below."));
+		folder != NULL && !creating ? "http://slskd.example.org:5030" : "http://deluge:8112", "The client's own address: http or https, its host and port. A path goes in the base path below."));
 	ADD(form, axis_web_storage_text_field(base_path_id, "Base path (optional)", "base_path", values->base_path,
 		"/sabnzbd", "Only when the client is served under a path, as it is behind some reverse proxies: a slash and "
 		"the path, such as /sabnzbd. Leave it empty when the client is at the top of its address. It is typed here "
@@ -307,10 +387,37 @@ client_form(
 		}
 	}
 	ADD(form, secret_field(secret_id, secret_set));
-	ADD(form, axis_web_storage_text_field(category_id, "Category or label", "category",
-		values->category != NULL ? values->category : AXIS_DOWNLOAD_DEFAULT_CATEGORY, AXIS_DOWNLOAD_DEFAULT_CATEGORY,
-		"Axis gives every download it adds this category (or label), and looks at nothing else in the client. "
-		"Keep it apart from what Radarr and Sonarr use."));
+	if (folder != NULL) {
+		g_autofree gchar *label = creating ? g_strdup_printf("Downloads folder, as %s sees it (%s only)", folder->label,
+			folder->label) : g_strdup_printf("Downloads folder, as %s sees it", folder->label);
+		g_autofree gchar *help = g_strdup_printf("Where %s puts finished downloads, by its own path: /app/downloads in its "
+			"container unless you changed it.%s Axis writes to and deletes from its own folder in it only, so Axis needs to be "
+			"able to write there. After you save, map this folder to a disk under Path mappings.", folder->label, creating ?
+			" The other kinds say it themselves, and this is not used for them." : "");
+
+		ADD(form, slskd_key_help(!creating || g_strcmp0(values->kind, folder->name) == 0));
+		ADD(form, axis_web_storage_text_field(folder_id, label, "downloads_folder", values->downloads_folder != NULL ?
+			values->downloads_folder : "/app/downloads", "/app/downloads", help));
+	}
+	if (folder != NULL && creating) {
+		/* (Each kind's own default, and no script to follow the choice.) */
+		g_autofree gchar *help = g_strdup_printf("Axis gives every download it adds this category (or label), and looks at "
+			"nothing else in the client. Keep it apart from what Radarr and Sonarr use. Leave it empty for the usual one: "
+			AXIS_DOWNLOAD_DEFAULT_CATEGORY ", and %s for %s, where it is the name of Axis's folder in the downloads folder.",
+			folder->default_category != NULL ? folder->default_category : AXIS_DOWNLOAD_DEFAULT_CATEGORY, folder->label);
+
+		ADD(form, axis_web_storage_text_field(category_id, "Category or label", "category", values->category,
+			AXIS_DOWNLOAD_DEFAULT_CATEGORY, help));
+	} else if (folder != NULL) {
+		ADD(form, axis_web_storage_text_field(category_id, "Axis's folder in the downloads folder", "category",
+			values->category, folder->default_category, "The folder that Axis makes in the downloads folder above, for what it "
+			"fetches and nothing else. Nothing else should use a folder of this name."));
+	} else {
+		ADD(form, axis_web_storage_text_field(category_id, "Category or label", "category",
+			values->category != NULL ? values->category : AXIS_DOWNLOAD_DEFAULT_CATEGORY, AXIS_DOWNLOAD_DEFAULT_CATEGORY,
+			"Axis gives every download it adds this category (or label), and looks at nothing else in the client. "
+			"Keep it apart from what Radarr and Sonarr use."));
+	}
 	ADD(form, select_field(priority_id, "Priority of its downloads", "priority", priority_values, priority_labels,
 		axis_download_priority_to_string(values->priority)));
 	ADD(form, checkbox(untrusted_id, "Accept a self-signed certificate", "accept_untrusted",
@@ -505,6 +612,11 @@ client_row(
 			why->len > 0 ? " " : "");
 	if (client->problem != NULL)
 		g_string_append_printf(why, "%s%s", why->len > 0 ? " " : "", client->problem);
+	/* (slskd's: whether it is logged in, and its version when that is newer.) */
+	if (client->state == AXIS_DOWNLOAD_CLIENT_OK && client->state_message != NULL &&
+	    names_its_folder(axis_downloads_find_kind(self->downloads, client->kind)))
+		g_string_append_printf(why, "%s%s%s%s", why->len > 0 ? " " : "", client->state_message, client->version != NULL ?
+			" Version " : "", client->version != NULL ? client->version : "");
 	htmx_node_set_text_content(HTMX_NODE(problem), why->str);
 	g_string_free(why, TRUE);
 	ADD(row, problem);
@@ -626,8 +738,8 @@ list_page(
 	guint i;
 
 	ADD(content, heading(1, "Download clients"));
-	ADD(content, axis_web_page_intro("The programs that do the downloading, such as SABnzbd for Usenet and Deluge or "
-		"qBittorrent for torrents: Axis drives the ones already running, handing them releases, following what it added and "
+	ADD(content, axis_web_page_intro("The programs that do the downloading, such as SABnzbd for Usenet, Deluge or "
+		"qBittorrent for torrents and slskd for music from Soulseek: Axis drives the ones already running, handing them releases, following what it added and "
 		"finding the files on a disk when they finish. It looks only at the downloads that carry its category, "
 		"and changes or removes only those it added itself."));
 	ADD(content, axis_web_storage_text("help", AXIS_IMPORT_TORRENTS_HELP));
@@ -866,7 +978,8 @@ client_page(
 		axis_web_browser_fact(facts, client->state == AXIS_DOWNLOAD_CLIENT_OK ? "Note" :
 			"What the download client said", client->state_message);
 	axis_web_browser_fact(facts, "Version", client->version != NULL ? client->version : "not known yet");
-	axis_web_browser_fact(facts, "Category or label in the download client",
+	axis_web_browser_fact(facts, names_its_folder(axis_downloads_find_kind(self->downloads, client->kind)) ?
+		"Axis's folder in the downloads folder" : "Category or label in the download client",
 		client->category_exists < 0 ? "not known yet" : client->category_exists ? "exists" :
 		"does not exist in the download client: see What the download client said, above");
 	axis_web_browser_fact(facts, "Last looked at", checked);
@@ -1005,6 +1118,7 @@ change_run(
 
 	switch (work->change) {
 	case CHANGE_SAVE: {
+		g_autoptr(AxisDownloadClientInfo) saved = NULL;
 		AxisDownloadClientSpec spec;
 
 		memset(&spec, 0, sizeof(spec));
@@ -1015,6 +1129,15 @@ change_run(
 		spec.accept_untrusted = work->values.accept_untrusted;
 		spec.category = work->values.category;
 		spec.username = work->values.username;
+		/* (One form adds every kind: only a kind that asks for the folder is
+		 * given what stood in the field.) */
+		if (work->id != 0 && work->values.downloads_folder != NULL) {
+			if (!axis_downloads_get_client(self->downloads, work->id, &saved, &work->error))
+				break;
+			spec.kind = saved->kind;
+		}
+		if (names_its_folder(axis_downloads_find_kind(self->downloads, spec.kind)))
+			spec.downloads_folder = work->values.downloads_folder;
 		spec.priority = work->values.priority;
 		spec.enabled = work->values.enabled;
 		spec.secret = work->secret;

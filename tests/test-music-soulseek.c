@@ -113,7 +113,7 @@ test_off_by_default(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_settings_get_boolean(fx->settings, AXIS_MUSIC_SETTING_SOULSEEK));
 	g_assert_false(axis_settings_get_boolean(fx->settings, AXIS_MUSIC_SETTING_SOULSEEK_SCHEDULE));
 	g_assert_true(axis_music_soulseek_choose_client(fx->music, fx->client_id, &error));
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_true(axis_music_soulseek_usable(fx->music, &usable, &error));
 	g_assert_false(usable);
 	for (i = 0; i < G_N_ELEMENTS(causes); i++)
@@ -163,7 +163,7 @@ test_account_first(Fixture *fx, gconstpointer data)
 	(void)data;
 	set(fx, AXIS_MUSIC_SETTING_SOULSEEK, "true");
 	set(fx, AXIS_MUSIC_SETTING_SOULSEEK_SCHEDULE, "true");
-	g_assert_false(axis_music_soulseek_confirm_account(fx->music, "root", NULL));	/* of which client? */
+	g_assert_false(confirm_account(fx->music, NULL));	/* of which client? */
 	g_assert_true(axis_music_soulseek_choose_client(fx->music, fx->client_id, &error));
 	g_assert_false(ask_why(fx, id, "manual", &why));
 	g_assert_nonnull(strstr(why, "confirmed"));
@@ -173,7 +173,7 @@ test_account_first(Fixture *fx, gconstpointer data)
 	(void)turn(fx);
 	g_assert_cmpuint(posts(fx), ==, 0);
 	assert_row(fx, id, "queued account");
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	(void)turn(fx);
 	g_assert_cmpuint(posts(fx), ==, 1);
 }
@@ -195,7 +195,7 @@ test_account_other_client(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(posts(fx), ==, 0);
 	g_assert_false(ask(fx, second, "manual"));
 	g_assert_false(axis_music_soulseek_choose_client(fx->music, 987654, NULL));
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_true(ask(fx, second, "manual"));
 	(void)turn(fx);
 	g_assert_cmpuint(posts(fx), ==, 1);
@@ -2056,19 +2056,55 @@ test_client_changed(Fixture *fx, gconstpointer data)
 	there = axis_test_slskd_count(other, POST);
 	g_assert_false(ask(fx, album(fx), "manual"));
 	assert_row(fx, id, "queued account");
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_no_error(error);
 	(void)turn(fx);
 	g_assert_cmpuint(axis_test_slskd_count(other, POST), ==, 1);
 	save_slskd(fx, other->base, "/made-up", NULL, AXIS_DOWNLOAD_PRIORITY_NORMAL);
 	g_assert_false(confirmed(fx));
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_true(confirmed(fx));
 	save_slskd(fx, other->base, "/made-up", "another-made-up-key-55", AXIS_DOWNLOAD_PRIORITY_NORMAL);
 	g_assert_false(confirmed(fx));
 	axis_test_slskd_free(other);
 	g_assert_cmpuint(there, ==, 0);
 	g_assert_cmpuint(posts(fx), ==, 0);
+}
+
+/* The account is confirmed of the slskd that was read, and of no other: one that
+ * was chosen or changed since is not confirmed, and what stood before stands. */
+static void
+test_confirm_as_shown(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const changes[] = {
+		"UPDATE download_client SET address = 'http://198.51.100.9:5030'",
+		"UPDATE download_client SET base_path = '/made-up'",
+		"UPDATE download_client_secret SET set_at = clock_timestamp()",
+		"UPDATE music_soulseek_source SET client_id = NULL",
+		"DELETE FROM download_client_secret"
+	};
+	guint i;
+
+	(void)data;
+	ready(fx, FALSE);
+	for (i = 0; i < G_N_ELEMENTS(changes); i++) {
+		g_autoptr(AxisMusicSoulseek) shown = NULL;
+		g_autoptr(GError) error = NULL;
+		gboolean said = TRUE;
+
+		g_assert_true(axis_music_soulseek_get(fx->music, &shown, &error));
+		axis_test_db_exec(fx->t->db, changes[i]);
+		g_assert_false(confirmed(fx));
+		g_assert_true(axis_music_soulseek_confirm_account(fx->music, shown, "root", &said, &error));
+		g_assert_no_error(error);
+		g_assert_false(said);
+		g_assert_false(confirmed(fx));
+		if (i == 3)
+			g_assert_true(axis_music_soulseek_choose_client(fx->music, fx->client_id, &error));
+		/* (As it is now, it can be.) */
+		g_assert_true(confirm_account(fx->music, &error));
+		g_assert_true(confirmed(fx) || i == 4);	/* without a key none counts */
+	}
 }
 
 /* 409 though slskd's state says logged in: how often it is asked in an hour. */
@@ -2342,6 +2378,7 @@ main(int argc, char **argv)
 	ADD("account-first", test_account_first);
 	ADD("account-other-client", test_account_other_client);
 	ADD("client-changed", test_client_changed);
+	ADD("confirm-as-shown", test_confirm_as_shown);
 	ADD("causes", test_causes);
 	ADD("retry-never-searches", test_retry_never_searches);
 	ADD("person-search-six-hours", test_person_search_six_hours);

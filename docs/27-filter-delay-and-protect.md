@@ -4,16 +4,30 @@ This page shows you three plugins that have a say in what Axis does: **Release
 rules**, **Quiet hours** and **Keep list**. Each is off until you switch it
 on ([Use plugins](24-use-plugins.md)), and does nothing until you set it up.
 
-They don't apply to music yet, because Axis doesn't search for albums yet.
-They apply to movies, series and books: a book is searched and grabbed
-through the same steps, so **Release rules** and **Quiet hours** apply to
-its releases and its grabs. For a book, **Keep list** only holds back the
+They apply to movies, series, books and music: a book or an album is searched
+and grabbed through the same steps, so **Release rules** and **Quiet hours**
+apply to its releases and its grabs. For a book, **Keep list** only holds back the
 deleting of files from the recycle folder, because Axis never replaces or
 changes a book's file. For a MOBI, AZW or AZW3 book, Axis makes an EPUB
 copy in the folder `.axis-converted` at the top of the book's disk, and
 the book's own file stays as it is. **Never converted** doesn't hold back
 that copy: Axis makes it for a book on the list too. See
 [Read or download a book](31-read-or-download-a-book.md#read-a-mobi-azw-or-azw3-book).
+
+For music:
+
+- **Keep list** holds back two things: an import that would replace a song's
+  file, when you replace an album's files with those of a download, and the
+  deleting of a song's file from the recycle folder. Axis doesn't convert
+  music, so **Never converted** has nothing to hold back. What you change by
+  hand isn't held back: **Fix tags**, renaming albums, and deleting a copy.
+- **Release rules** also judges the folders that Soulseek answers with. Axis
+  decides whether to ask Soulseek before your rules are applied. So a release
+  from an indexer that only your rules refuse can keep Axis from asking
+  Soulseek.
+- **Quiet hours** is asked when Axis chooses a release. A folder on Soulseek
+  that Axis chose before the quiet hours, and that waits for its turn, can
+  still be downloaded during them.
 
 They make Axis more careful, never less. None of them can make it take a
 release that your quality profile rejects.

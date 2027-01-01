@@ -245,6 +245,7 @@ typedef enum
 	AXIS_ALBUM_NOT_OUT_YET,
 	AXIS_ALBUM_WANTED,
 	AXIS_ALBUM_SEARCHING,
+	AXIS_ALBUM_QUEUED,
 	AXIS_ALBUM_DOWNLOADING,
 	AXIS_ALBUM_TO_IMPORT,
 	AXIS_ALBUM_WAITING,
@@ -254,9 +255,9 @@ typedef enum
 	AXIS_ALBUM_NOT_WANTED
 } AxisAlbumState;
 
-#define AXIS_ALBUM_N_STATES 10
+#define AXIS_ALBUM_N_STATES 11
 
-/* "not_out_yet", "wanted", "searching", "downloading", "to_import",
+/* "not_out_yet", "wanted", "searching", "queued", "downloading", "to_import",
  * "waiting", "in_library", "partly", "attention", "not_wanted": stable
  * (addresses, classes). */
 const gchar *
@@ -268,7 +269,7 @@ axis_album_state_from_name(
 	AxisAlbumState *state
 );
 
-/* "Not out yet", "Wanted", "Searching", "Downloading", "To import",
+/* "Not out yet", "Wanted", "Searching", "Waiting to download", "Downloading", "To import",
  * "Waiting for you", "In library", "Partly in library", "Needs attention",
  * "Not wanted". */
 const gchar *
@@ -307,6 +308,9 @@ axis_album_state_label(AxisAlbumState state);
  * @grab_completed: that grab's download finished
  * @grab_release: (nullable): that grab's release name, as its indexer gave
  *   it (hostile text: escaped where it is shown)
+ * @grab_queued: that grab is of a folder on Soulseek that is not at slskd
+ *   yet; @grab_waits: (nullable) what it waits for, a word of the source's own,
+ *   and @grab_next_us until when, 0 for no such time
  * @import_id, @import_state, @import_reason, @import_text: (nullable) the
  *   latest import of that grab's download once it finished (0 and %NULL
  *   for none): a blocked one is the album's hold, Waiting for you
@@ -353,6 +357,9 @@ typedef struct
 	gint64                 grab_id;
 	gboolean               grab_completed;
 	gchar                 *grab_release;
+	gboolean               grab_queued;
+	gchar                 *grab_waits;
+	gint64                 grab_next_us;
 	gint                   searches_unfound;
 	gint64                 last_search_us;
 	gint64                 next_search_us;

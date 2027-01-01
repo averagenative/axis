@@ -8,8 +8,8 @@ your phone and a chat room, and each destination gets the events you choose
 for it. The plugin **Webhook notifier** does the sending. Allow about 10
 minutes. The notices of every module go out alike, those of Music
 included: an album that needs you, a download that waits for you, a
-followed artist that can't be read, and MusicBrainz's answers that can't be
-read.
+followed artist that can't be read, Soulseek when it's stopped, and
+MusicBrainz's answers that can't be read.
 
 ## Before you begin
 

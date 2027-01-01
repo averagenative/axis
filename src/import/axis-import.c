@@ -802,11 +802,21 @@ axis_import_request(
 	gboolean     *created,
 	GError      **error
 ){
+	/* A download of Soulseek's may be claimed for its removal
+	 * (axis_downloads_claim_removal()): its record is locked before the claim is
+	 * looked at, in the statement that opens the import, so that the one waits for
+	 * the other and sees it.  The record of any other is not locked here. */
+	static const gchar *const which[] = {
+		" AND d.protocol IS DISTINCT FROM 'soulseek'",
+		" AND d.protocol = 'soulseek' AND (d.removing_at IS NULL OR d.removing_at <= clock_timestamp()"
+		"  - " G_STRINGIFY(AXIS_DOWNLOAD_CLAIM_S) " * interval '1 second') FOR SHARE OF d"
+	};
 	g_autoptr(AxisDbResult) found = NULL;
 	g_autoptr(AxisDbResult) inserted = NULL;
 	g_autofree gchar *download = axis_import_int_text(download_id);
 	const gchar *params[2];
 	gint64 id = 0;
+	guint i;
 
 	g_return_val_if_fail(self != NULL && conn != NULL, FALSE);
 
@@ -832,14 +842,20 @@ axis_import_request(
 		return axis_import_enqueue(conn, id, 0, error);
 	}
 	params[1] = module;
-	if (!axis_db_conn_exec(conn, "INSERT INTO import (module, download_id, source_volume_id, source_path,"
-	        " release_name, protocol, title_id, title_label, kind, state)"
-	        " SELECT $2, d.id, d.volume_id, d.rel_path, d.release_name, d.protocol, d.title_id,"
-	        "  left(coalesce(d.title_label, d.release_name), 600), 'auto', 'waiting'"
-	        " FROM download d WHERE d.id = $1::bigint AND d.state = 'completed' AND d.rel_path IS NOT NULL"
-	        "  AND d.volume_id IS NOT NULL"
-	        " ON CONFLICT DO NOTHING RETURNING id", 2, params, &inserted, error))
-		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(which); i++) {
+		g_autofree gchar *sql = g_strconcat("INSERT INTO import (module, download_id, source_volume_id, source_path,"
+			" release_name, protocol, title_id, title_label, kind, state)"
+			" SELECT $2, d.id, d.volume_id, d.rel_path, d.release_name, d.protocol, d.title_id,"
+			"  left(coalesce(d.title_label, d.release_name), 600), 'auto', 'waiting'"
+			" FROM download d WHERE d.id = $1::bigint AND d.state = 'completed' AND d.rel_path IS NOT NULL"
+			"  AND d.volume_id IS NOT NULL", which[i], " ON CONFLICT DO NOTHING RETURNING id", NULL);
+
+		g_clear_pointer(&inserted, axis_db_result_free);
+		if (!axis_db_conn_exec(conn, sql, 2, params, &inserted, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(inserted) > 0)
+			break;
+	}
 	if (axis_db_result_get_n_rows(inserted) == 0)
 		return TRUE;
 	id = row_int(inserted, 0, 0, 0);
@@ -1790,6 +1806,19 @@ open_manual(
 			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID,
 				"That download has not completed at a known place.");
 			return FALSE;
+		}
+		/* (Only a download of Soulseek's is ever claimed for its removal; the
+		 * record of any other is not locked here.) */
+		if (g_strcmp0(axis_db_result_get_text(source, 0, 3), "soulseek") == 0) {
+			gboolean claimed = FALSE;
+
+			if (!axis_downloads_removal_claimed(conn, spec->download_id, &claimed, error))
+				return FALSE;
+			if (claimed) {
+				g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY, "Axis is deleting that download now: "
+					"the album it was fetched for was removed. Search for the album again.");
+				return FALSE;
+			}
 		}
 		volume_text = row_text(source, 0, 0);
 		path = row_text(source, 0, 1);

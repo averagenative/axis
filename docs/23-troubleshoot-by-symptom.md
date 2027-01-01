@@ -51,7 +51,8 @@ or, for the IRC channel, [Get books from IRC](38-get-books-from-irc.md#troublesh
 For an album, Axis asks only indexers that offer music, and only for an
 album that has a library folder: see
 [Troubleshooting](39-find-and-download-music.md#troubleshooting) on the music
-page.
+page. When Soulseek is switched on and finds or sends nothing, see
+[Get music from Soulseek](45-get-music-from-soulseek.md#troubleshooting).
 
 | What you see | Why | What to read |
 | --- | --- | --- |

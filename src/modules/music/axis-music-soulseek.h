@@ -101,6 +101,8 @@ typedef enum
  * AxisMusicSoulseek:
  * @on, @on_schedule: the two switches
  * @client_id: the slskd it asks, 0 for none; @client_on: it is switched on
+ * @client_address, @client_path, @client_key_us: (nullable) where it is, and
+ *   when its key was set
  * @confirmed: a person confirmed the account, for that client as it is: its
  *   address, its base path and its key are still those it had then
  *
@@ -112,6 +114,9 @@ typedef struct
 	gboolean               on_schedule;
 	gint64                 client_id;
 	gboolean               client_on;
+	gchar                 *client_address;
+	gchar                 *client_path;
+	gint64                 client_key_us;
 	gboolean               confirmed;
 	gint64                 confirmed_us;
 	gchar                 *confirmed_by;
@@ -173,13 +178,18 @@ axis_music_soulseek_choose_client(
 	GError    **error
 );
 
-/* @user confirms the account that the chosen client uses.  Its name is not
- * stored: the page that asks reads it by axis_slskd_get_account(). */
+/* @user confirms the account that the chosen client uses, as @shown was read
+ * before the account was: *@confirmed only when the client that is chosen now,
+ * its address, its base path and the time of its key are still those, which the
+ * statement that writes it looks at.  The account's name is not stored: the page
+ * that asks reads it by axis_slskd_get_account(). */
 gboolean
 axis_music_soulseek_confirm_account(
-	AxisMusic    *self,
-	const gchar  *user,
-	GError      **error
+	AxisMusic                *self,
+	const AxisMusicSoulseek  *shown,
+	const gchar              *user,
+	gboolean                 *confirmed,
+	GError                  **error
 );
 
 /* slskd's state read now, and what it means for the source written.  Nothing
@@ -308,6 +318,141 @@ gboolean
 axis_music_soulseek_wake(
 	AxisDbConn  *conn,
 	GError     **error
+);
+
+/* ── For the pages (axis-music-soulseek-view.c) ─────────────────── */
+
+/**
+ * AxisMusicSoulseekToday:
+ * @hour, @hour_schedule: the searches of the last 60 minutes, and the
+ *   schedule's of them
+ * @day, @day_schedule: those of today (UTC)
+ * @fetches, @fetches_schedule: the folders asked for today
+ * @per_hour, @per_day, @per_fetches: the limits as they are set
+ */
+typedef struct
+{
+	gint64 hour;
+	gint64 hour_schedule;
+	gint64 day;
+	gint64 day_schedule;
+	gint64 fetches;
+	gint64 fetches_schedule;
+	gint64 per_hour;
+	gint64 per_day;
+	gint64 per_fetches;
+} AxisMusicSoulseekToday;
+
+gboolean
+axis_music_soulseek_today(
+	AxisMusic               *self,
+	AxisMusicSoulseekToday  *today,
+	GError                 **error
+);
+
+/* A person who banned Axis, with the words that they gave (nullable).  Both are
+ * a stranger's text. */
+typedef struct
+{
+	gchar  *key;	/* what an address names them by: nothing of their name */
+	gchar  *user;
+	gchar  *shown;	/* their name for a page: no character that turns the text around it */
+	gchar  *words;	/* as shown */
+	gint64  banned_us;
+} AxisMusicSoulseekBan;
+
+void
+axis_music_soulseek_ban_free(AxisMusicSoulseekBan *ban);
+
+/* The bans that stand, the newest first; with @key that person's alone.
+ * @bans: (element-type AxisMusicSoulseekBan) */
+gboolean
+axis_music_soulseek_bans(
+	AxisMusic    *self,
+	const gchar  *key,
+	GPtrArray   **bans,
+	GError      **error
+);
+
+/* One request of Axis's that reached the network, in words: what, for which
+ * album, and of whom (a stranger's text). */
+typedef struct
+{
+	gint64    at_us;
+	gboolean  person;	/* of a person's half */
+	gchar    *what;
+} AxisMusicSoulseekDid;
+
+void
+axis_music_soulseek_did_free(AxisMusicSoulseekDid *did);
+
+/* What was asked in the 24 hours before @until_us, the newest first
+ * (element-type AxisMusicSoulseekDid). */
+gboolean
+axis_music_soulseek_did(
+	AxisMusic   *self,
+	gint64       until_us,
+	GPtrArray  **did,
+	GError     **error
+);
+
+/* What a folder that was grabbed and is not at slskd yet waits for:
+ * @waits as it is stored (nullable), and until when (0: no such time).  A clause
+ * with its full stop, and a sentence after it for a time. */
+gchar *
+axis_music_soulseek_fetch_waits(
+	const gchar *waits,
+	gint64       next_us
+);
+
+/**
+ * axis_music_soulseek_says:
+ * @line: (out) (nullable): how Soulseek's part of the album's searches stands,
+ *   a sentence; %NULL when there is nothing to say
+ * @soon: (out): its answer is on its way, within a minute or so, or is there and
+ *   not in the album's list yet
+ * @left_out: (out) (nullable): the folders of its answer that were refused, as
+ *   counts with their reasons, a sentence
+ */
+gboolean
+axis_music_soulseek_says(
+	AxisMusic  *self,
+	gint64      album_id,
+	gchar     **line,
+	gboolean   *soon,
+	gchar     **left_out,
+	GError    **error
+);
+
+/* What the folder @id is, for the list of Search by hand: a stranger's text. */
+typedef struct
+{
+	gint64  id;
+	gchar  *user;
+	gchar  *folder;	/* whole */
+	gchar  *tail;	/* its last two names */
+	gchar  *files;	/* how many files, and their rate by size */
+	gchar  *claims;	/* what its peer says of it */
+} AxisMusicSoulseekListed;
+
+void
+axis_music_soulseek_listed_free(AxisMusicSoulseekListed *listed);
+
+/* The stored folders of the album, by their ids (gint64 to
+ * AxisMusicSoulseekListed). */
+gboolean
+axis_music_soulseek_listed(
+	AxisMusic   *self,
+	gint64       album_id,
+	GHashTable **listed,
+	GError     **error
+);
+
+/* Brings the job's next turn forward: a person switched the source on. */
+gboolean
+axis_music_soulseek_start(
+	AxisMusic  *self,
+	GError    **error
 );
 
 /* ── For tests ──────────────────────────────────────────────────── */

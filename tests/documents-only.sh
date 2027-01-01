@@ -26,7 +26,9 @@
 #     files those pages link to (listed below): tests/test-plugin-docs.c
 #     compiles the samples of the plugin pages and follows every link of
 #     those pages to the page or the image it names, and
-#     tests/test-plugin-events.c reads the list of events.  The rest of
+#     tests/test-plugin-events.c reads the list of events, and
+#     tests/test-web-music.c holds the page on Soulseek to the words of the
+#     pages that it is about.  The rest of
 #     docs/ is read by `make check-made-up`, and one page by `make
 #     check-portal-review`, which every change gets;
 #   - a file named *.md anywhere else, but under the trees below: the
@@ -55,6 +57,9 @@ document() {
 		docs/27-filter-delay-and-protect.md|docs/28-write-a-plugin.md|\
 		docs/31-read-or-download-a-book.md|\
 		docs/32-run-your-own-matrix-server.md|\
+		docs/39-find-and-download-music.md|\
+		docs/44-put-music-into-an-import-folder.md|\
+		docs/45-get-music-from-soulseek.md|\
 		docs/PLUGIN-API.md|docs/PLUGIN-EVENTS.md|docs/PLUGIN-INTERNALS.md|\
 		docs/images/24-plugin.png|docs/images/24-plugins.png|\
 		docs/images/25-script-ran.png)

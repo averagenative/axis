@@ -104,6 +104,11 @@ typedef struct
  *   this site, with its anchor), for a row that is on it
  * @where: (element-type utf8) (nullable): what is said in place of a release's
  *   indexer ("IRC, 4 bots"), one per candidate (entries nullable)
+ * @names: (element-type utf8) (nullable): what is shown in place of a
+ *   release's name, which is then its tooltip, one per candidate (entries
+ *   nullable)
+ * @notes: (element-type utf8) (nullable): what is said below a release's name,
+ *   lines parted by '\n', one per candidate (entries nullable)
  * @more: (nullable): what the module's @more() draws, free with @more_free
  *
  * What a module reads for the page.
@@ -121,6 +126,8 @@ typedef struct
 	gchar                 *state;
 	gchar                 *blocklist;
 	GPtrArray             *where;
+	GPtrArray             *names;
+	GPtrArray             *notes;
 	gpointer               more;
 	GDestroyNotify         more_free;
 } AxisWebManualRead;

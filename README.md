@@ -141,7 +141,9 @@ Each item links to its page in the [user guide](docs/README.md).
   of an artist that you tick, with its cover from the Cover Art Archive,
   counts its songs against the release you choose, searches your indexers
   for the albums a few at a time, and downloads the best release that the
-  album's format profile accepts. Its import checks every audio file from
+  album's format profile accepts. It can also ask Soulseek for an album
+  through an slskd that you run, once an administrator switches that on.
+  Its import checks every audio file from
   inside, matches the files to a release of the album, and files only the
   songs the album lacks in its Music folder, as Artist/Album/NN - Title; a
   download that brings part of an album waits for you. It writes
@@ -150,6 +152,7 @@ Each item links to its page in the [user guide](docs/README.md).
   change, and writes only what you confirm; that is off until you switch it
   on, and can be undone while the originals are kept.
   ([Find and download music](docs/39-find-and-download-music.md),
+  [get music from Soulseek](docs/45-get-music-from-soulseek.md),
   [Fix the tags of files in your library](docs/39-find-and-download-music.md#fix-the-tags-of-files-in-your-library))
 
 Planned and not built: renaming music files, the rest of books, audiobooks,

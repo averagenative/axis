@@ -101,7 +101,7 @@ always set; one that does not apply is empty.
 | `AXIS_FREE_BYTES` | bytes free |
 | `AXIS_TITLE` | the title's name |
 | `AXIS_TITLE_ID` | its id in Axis |
-| `AXIS_TITLE_KIND` | `movie`, `series`, `book` or `album`; an album's search asks `search.sources` with `album`, and no event is about an album yet |
+| `AXIS_TITLE_KIND` | `movie`, `series`, `book` or `album`; an album's downloads and imports make events, and its grabs don't |
 | `AXIS_YEAR` | its year |
 | `AXIS_TMDB_ID` | its TMDb id |
 | `AXIS_TVDB_ID` | its TheTVDB id |
@@ -110,7 +110,7 @@ always set; one that does not apply is empty.
 | `AXIS_DOWNLOAD_ID` | the download's id |
 | `AXIS_RELEASE` | the release's name |
 | `AXIS_CLIENT_REF` | what the client calls the download |
-| `AXIS_PROTOCOL` | `usenet`, `torrent`, `youtube` (a video that Axis fetches) or `direct` (a book that Axis fetches from a direct source, IRC among them) |
+| `AXIS_PROTOCOL` | `usenet`, `torrent`, `youtube` (a video that Axis fetches), `direct` (a book that Axis fetches from a direct source, IRC among them) or `soulseek` (an album from Soulseek, through slskd) |
 | `AXIS_DONE_BYTES` | bytes done |
 | `AXIS_PERCENT` | percent done |
 | `AXIS_DOWNLOAD_PATH` | where the download is |
@@ -263,6 +263,9 @@ The events of grabs, of downloads (but `download.progress`), of imports and
 - `authors`: the authors of a book, in one line, such as `Ann Example, Bo
   Sample`. A book only: its `title_kind` is `book`, and it has no `tmdb_id`,
   `tvdb_id` or `imdb_id`.
+
+An album's downloads carry no `link` and no `by_hand`, and its imports always
+link to the import.
 
 `download.failed` and `download.gone` also carry what Axis does next:
 `blocklist` is `true` when Axis puts the release on the blocklist, and

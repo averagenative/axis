@@ -30,12 +30,14 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-qbittorrent.h"
+#include "axis-test-slskd.h"
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
 #include "download/axis-download-private.h"
 #include "download/axis-download-qbittorrent.h"
+#include "download/axis-download-slskd.h"
 #include "jobs/axis-job-queue.h"
 #include "jobs/axis-job-registry.h"
 #include "web/axis-session-store.h"
@@ -1687,6 +1689,100 @@ test_direct_not_configured(Fixture *fx, gconstpointer data)
 	axis_downloads_drop_kind(fx->downloads, &direct);
 }
 
+/*
+ * (add-music-module, stage 8, task 10.15.)  slskd on the one form: where its
+ * key is got and what it can do, its downloads folder, its own folder's name
+ * when the field is empty, and its state said as it is.  The key, and the
+ * account that slskd is logged in with, are on no page.
+ */
+static void
+test_slskd_form(Fixture *fx, gconstpointer data)
+{
+	static const gchar key[] = "made-up-slskd-key-2f6b8c31d0";
+	g_autofree gchar *folder = g_build_filename(fx->disk, "slskd", NULL);
+	AxisTestSlskd *slskd = axis_test_slskd_new(key, folder);
+	g_autofree gchar *escaped = g_uri_escape_string(slskd->base, NULL, TRUE);
+	g_autofree gchar *form = g_strdup_printf("name=Soulseek&kind=slskd&address=%s&secret=%s&category="
+		"&downloads_folder=%%2Fapp%%2Fdownloads&priority=normal&enabled=yes", escaped, key);
+	g_autofree gchar *edit = g_strdup_printf("name=Soulseek&address=%s&secret=&category=&downloads_folder=%%2Fsrv%%2Fsongs"
+		"&priority=normal&enabled=yes", escaped);
+	g_autofree gchar *torrents = g_strdup_printf("name=Torrents&kind=fixture&address=%s&secret=%s&category="
+		"&downloads_folder=%%2Fapp%%2Fdownloads&priority=normal&enabled=yes", escaped, PASSWORD);
+	g_autofree gchar *stored = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	axis_download_slskd_forget();
+	axis_test_storage_mkdir(folder);
+	slskd->logged_in = FALSE;
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	reply = get_as(fx, fx->admin, "/downloads/clients");
+	assert_lacks(reply.body, "slskd-key");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_downloads_add_kind(fx->downloads, axis_download_slskd_kind(), &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/downloads/clients");
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("clients-slskd-add.html", reply.body);
+	assert_contains(reply.body, "<option value=\"slskd\">slskd</option>");
+	assert_contains(reply.body, "name=\"downloads_folder\"");
+	assert_contains(reply.body, "id=\"slskd-key\"");
+	assert_contains(reply.body, "role: readonly");
+	assert_contains(reply.body, "https://github.com/slskd/slskd/blob/master/docs/config.md#api-keys");
+	assert_contains(reply.body, "can send messages and speak in rooms under your Soulseek account");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, "/downloads/clients", "/downloads/clients", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	stored = axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', kind, category, downloads_folder) FROM download_client");
+	g_assert_cmpstr(stored, ==, "slskd axis-slskd /app/downloads");
+	/* A kind that has no such folder is not given what stood in the field. */
+	reply = post_as(fx, fx->admin, "/downloads/clients", "/downloads/clients", torrents);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_free(stored);
+	stored = axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', kind, category, coalesce(downloads_folder, 'none')) FROM"
+		" download_client WHERE kind = 'fixture'");
+	g_assert_cmpstr(stored, ==, "fixture axis none");
+
+	/* Adding it asks it for nothing; its test does, and says what it found. */
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, 1, "/app/downloads", fx->volume_id, "slskd", &error));
+	g_assert_no_error(error);
+	reply = post_as(fx, fx->admin, "/downloads/clients/1", "/downloads/clients/1/test", NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/downloads/clients");
+	save_page("clients-slskd.html", reply.body);
+	assert_contains(reply.body, "not logged in to Soulseek");
+	assert_lacks(reply.body, key);
+	assert_lacks(reply.body, AXIS_TEST_SLSKD_ACCOUNT);
+	assert_lacks(reply.body, AXIS_TEST_SLSKD_VPN);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_slskd_count(slskd, "POST *"), ==, 0);
+	g_assert_cmpuint(axis_test_slskd_count(slskd, "PUT *"), ==, 0);
+
+	reply = post_as(fx, fx->admin, "/downloads/clients/1", "/downloads/clients/1", edit);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_free(stored);
+	stored = axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', kind, category, downloads_folder) FROM download_client WHERE"
+		" id = 1");
+	g_assert_cmpstr(stored, ==, "slskd axis-slskd /srv/songs");
+	reply = get_as(fx, fx->admin, "/downloads/clients/1");
+	save_page("client-slskd.html", reply.body);
+	assert_contains(reply.body, "value=\"/srv/songs\"");
+	assert_contains(reply.body, "A value is stored.");
+	assert_lacks(reply.body, key);
+	assert_lacks(reply.body, AXIS_TEST_SLSKD_ACCOUNT);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_slskd_free(slskd);
+	axis_download_slskd_forget();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1725,6 +1821,7 @@ main(int argc, char **argv)
 	ADD("track/no-client-ends-at-once", test_tracking_without_a_client_ends_at_once);
 	ADD("track/starts-when-sent", test_tracking_starts_when_a_download_is_sent);
 	ADD("track/running-reads-new", test_tracking_run_reads_a_new_download_at_once);
+	ADD("slskd-form", test_slskd_form);
 #undef ADD
 	return g_test_run();
 }

@@ -192,3 +192,4 @@
 20270101041915_api_add_titles.sql
 20270101062109_music_soulseek.sql
 20270101123449_music_soulseek_slskd_faults.sql
+20270101154339_music_soulseek_pages.sql

@@ -682,6 +682,7 @@ send_release(
 		request.client_id = g->later->client_id;
 		request.go_on = g->later->go_on;
 		request.go_on_data = g->later->go_on_data;
+		request.forget_untaken = g->later->hold;
 	}
 	request.protocol = fetched->protocol;
 	request.file = fetched->file;

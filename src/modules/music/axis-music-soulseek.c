@@ -187,6 +187,8 @@ axis_music_soulseek_free(AxisMusicSoulseek *source)
 {
 	if (source == NULL)
 		return;
+	g_free(source->client_address);
+	g_free(source->client_path);
 	g_free(source->confirmed_by);
 	g_free(source->state_words);
 	g_free(source->watchdog);
@@ -290,7 +292,8 @@ axis_music_soulseek_read_source(
 		" " TIMES("s.lost_after_requests") ", s.silent, " US("s.rest_until") ", " US("s.stopped_at") ", s.stop_kind,"
 		" " US("s.stop_since") ", s.stop_seen, " US("s.stop_good_at") ", " TIMES("s.stop_times") ","
 		" " US("s.resumed_at") ", s.resumed_by, s.failures, " US("s.failing_until") ","
-		" s.fetch_failures, " US("s.fetch_failing_until") ", s.fetch_fault"
+		" s.fetch_failures, " US("s.fetch_failing_until") ", s.fetch_fault, c.address, c.base_path,"
+		" " US("(SELECT k.set_at FROM download_client_secret k WHERE k.client_id = c.id)")
 		" FROM music_soulseek_source s LEFT JOIN download_client c ON c.id = s.client_id AND c.kind = '"
 		AXIS_DOWNLOAD_SLSKD_NAME "' WHERE s.id = 1", lock ? " FOR UPDATE OF s" : "", NULL);
 	AxisMusicSoulseek *source;
@@ -348,6 +351,9 @@ axis_music_soulseek_read_source(
 	source->fetch_failures = (guint)CLAMP(row_int(row, 0, 34), 0, 1000);
 	source->fetch_failing_until_us = row_int(row, 0, 35);
 	source->fetch_fault = g_strdup(axis_db_result_get_text(row, 0, 36));
+	source->client_address = g_strdup(axis_db_result_get_text(row, 0, 37));
+	source->client_path = g_strdup(axis_db_result_get_text(row, 0, 38));
+	source->client_key_us = row_int(row, 0, 39);
 	cut(&source->quiet_until_us, now, AXIS_MUSIC_SOULSEEK_QUIET_S);
 	cut(&source->half_until_us, now, AXIS_MUSIC_SOULSEEK_HALF_S);
 	cut(&source->rest_until_us, now, AXIS_MUSIC_SOULSEEK_REST_S);
@@ -477,23 +483,30 @@ axis_music_soulseek_choose_client(
 
 gboolean
 axis_music_soulseek_confirm_account(
-	AxisMusic    *self,
-	const gchar  *user,
-	GError      **error
+	AxisMusic                *self,
+	const AxisMusicSoulseek  *shown,
+	const gchar              *user,
+	gboolean                 *confirmed,
+	GError                  **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
-	const gchar *params[1] = { user };
+	g_autofree gchar *client = int_text(shown->client_id);
+	g_autofree gchar *key = int_text(shown->client_key_us);
+	const gchar *params[5] = { user, client, shown->client_address, shown->client_path, key };
+
+	*confirmed = FALSE;
 
 	if (!axis_db_pool_exec(self->pool, "UPDATE music_soulseek_source s SET account_confirmed_at = now(),"
 	        " account_confirmed_by = $1, account_confirmed_client = c.id, account_confirmed_address = c.address,"
 	        " account_confirmed_path = c.base_path, account_confirmed_key_at ="
 	        "  (SELECT k.set_at FROM download_client_secret k WHERE k.client_id = c.id), failures = 0, failing_until = NULL,"
-	        " fetch_failures = 0, fetch_failing_until = NULL, fetch_fault = NULL FROM download_client c WHERE s.id = 1 AND c.id = s.client_id RETURNING s.id", 1, params, &row, error))
+	        " fetch_failures = 0, fetch_failing_until = NULL, fetch_fault = NULL FROM download_client c WHERE s.id = 1"
+	        " AND s.client_id = $2::bigint AND c.id = s.client_id AND c.address = $3 AND c.base_path IS NOT DISTINCT FROM $4"
+	        " AND " US("(SELECT k.set_at FROM download_client_secret k WHERE k.client_id = c.id)") " = $5::bigint RETURNING s.id",
+	        5, params, &row, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(row) > 0)
-		return TRUE;
-	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "no slskd client is chosen");
-	return FALSE;
+	*confirmed = axis_db_result_get_n_rows(row) > 0;
+	return TRUE;
 }
 
 /* ── A stop, a loss, silence ────────────────────────────────────── */
