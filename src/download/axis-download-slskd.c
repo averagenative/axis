@@ -698,12 +698,13 @@ take_back_late(
 			axis_download_conn_remove_folder(conn, ref);
 		return TRUE;
 	}
-	forget_look(ref);
-	/* (slskd does not answer: the whole list fails, as for any other call.) */
+	/* (slskd does not answer: the whole list fails, as for any other call, and
+	 * this was no look.  What it does not let go of waits its hour.) */
 	if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREACHABLE) ||
 	    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH) ||
 	    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 	    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED)) {
+		forget_look(ref);
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;
 	}

@@ -2488,6 +2488,17 @@ axis_music_run_search(
 	GError                  **error
 );
 
+/* A manual search listed again once Soulseek answered it: it asks nobody,
+ * neither Soulseek nor the indexers, and reads what they answered. */
+gboolean
+axis_music_run_list_again(
+	AxisMusic                *self,
+	gint64                    album_id,
+	GCancellable             *cancellable,
+	AxisAcquireSearchReport  *report,
+	GError                  **error
+);
+
 /* What the music.follow job does: the acquisition layer's follow-up of the
  * albums' grabs.  A completed download stays open, To import, until stage
  * 1c. */

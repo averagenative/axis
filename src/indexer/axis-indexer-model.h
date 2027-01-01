@@ -171,6 +171,9 @@ axis_indexer_query_kind_from_string(
  * @automatic: the search is made by a schedule or a module, not asked for by
  *   a person: an indexer near its daily allowance is left out, keeping what
  *   is left for searches a person asks for.  Not part of the request's key
+ * @kept_only: nobody is asked: each indexer's or source's last stored answer
+ *   to this request stands, also past its life, for as long as it is there.
+ *   Not part of the request's key
  * @anime: the search is for a series marked as anime (add-anime-support, A3):
  *   when the request names no categories, an episode, a season and words are
  *   asked in the TV categories and in TV/Anime (%AXIS_INDEXER_CATEGORY_ANIME)
@@ -208,6 +211,7 @@ typedef struct
 	guint                 n_indexers;
 	gint64                indexers[AXIS_INDEXER_MAX_INDEXER_IDS];
 	gboolean              automatic;
+	gboolean              kept_only;
 	gboolean              anime;
 	const gchar          *author;
 	const gchar          *artist;

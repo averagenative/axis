@@ -2672,6 +2672,8 @@ column	music_soulseek_search.cause	type=text	null=no	default=	identity=	generate
 column	music_soulseek_search.client_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_soulseek_search.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_soulseek_search.created_by	type=text	null=yes	default=	identity=	generated=
+column	music_soulseek_search.delete_failed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_soulseek_search.delete_next_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_search.deleted_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_search.drop_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_search.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -2693,11 +2695,16 @@ column	music_soulseek_search.responses	type=integer	null=yes	default=	identity=	
 column	music_soulseek_search.slskd_id	type=uuid	null=yes	default=	identity=	generated=
 column	music_soulseek_search.state	type=text	null=no	default='queued'::text	identity=	generated=
 column	music_soulseek_search.waits	type=text	null=yes	default=	identity=	generated=
+column	music_soulseek_source.account_confirmed_address	type=text	null=yes	default=	identity=	generated=
 column	music_soulseek_source.account_confirmed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_source.account_confirmed_by	type=text	null=yes	default=	identity=	generated=
 column	music_soulseek_source.account_confirmed_client	type=bigint	null=yes	default=	identity=	generated=
+column	music_soulseek_source.account_confirmed_key_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_soulseek_source.account_confirmed_path	type=text	null=yes	default=	identity=	generated=
 column	music_soulseek_source.client_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_soulseek_source.earlier_loss_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_soulseek_source.failing_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_soulseek_source.failures	type=integer	null=no	default=0	identity=	generated=
 column	music_soulseek_source.good_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_source.half_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_soulseek_source.id	type=smallint	null=no	default=1	identity=	generated=
@@ -4545,13 +4552,13 @@ constraint	music_soulseek_search.music_soulseek_search_client_id_fkey	type=forei
 constraint	music_soulseek_search.music_soulseek_search_form	type=check	definition=CHECK octet_lengthquery >= 1 AND octet_lengthquery <= 200 AND query !~ '[\x01-\x1f\x7f]'::text AND created_by IS NULL OR char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200 AND waits IS NULL OR waits ~ '^[a-z_]{1,40}$'::text AND responses IS NULL OR responses >= 0 AND files IS NULL OR files >= 0 AND locked_files IS NULL OR locked_files >= 0 AND jsonb_typeofrefused = 'object'::text AND octet_lengthrefused::text <= 2000 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 1000	deferrable=no	valid=yes
 constraint	music_soulseek_search.music_soulseek_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_soulseek_search.music_soulseek_search_state	type=check	definition=CHECK state = ANY ARRAY['queued'::text, 'posting'::text, 'open'::text, 'read'::text, 'lost'::text, 'unreadable'::text, 'not_made'::text, 'dropped'::text] AND state = ANY ARRAY['queued'::text, 'posting'::text, 'open'::text] = ended_at IS NULL AND state <> ALL ARRAY['posting'::text, 'open'::text, 'read'::text, 'lost'::text, 'unreadable'::text, 'not_made'::text] OR slskd_id IS NOT NULL AND posted_at IS NOT NULL AND kept_until IS NULL OR state = 'read'::text	deferrable=no	valid=yes
-constraint	music_soulseek_source.music_soulseek_source_account	type=check	definition=CHECK account_confirmed_at IS NULL = account_confirmed_by IS NULL AND account_confirmed_at IS NOT NULL OR account_confirmed_client IS NULL AND account_confirmed_by IS NULL OR char_lengthaccount_confirmed_by >= 1 AND char_lengthaccount_confirmed_by <= 200	deferrable=no	valid=yes
+constraint	music_soulseek_source.music_soulseek_source_account	type=check	definition=CHECK account_confirmed_at IS NULL = account_confirmed_by IS NULL AND account_confirmed_at IS NULL = account_confirmed_address IS NULL AND account_confirmed_at IS NULL = account_confirmed_path IS NULL AND account_confirmed_at IS NOT NULL OR account_confirmed_client IS NULL AND account_confirmed_key_at IS NULL AND account_confirmed_by IS NULL OR char_lengthaccount_confirmed_by >= 1 AND char_lengthaccount_confirmed_by <= 200	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_account_confirmed_client_fkey	type=foreign key	columns=account_confirmed_client	references=download_client (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_client_id_fkey	type=foreign key	columns=client_id	references=download_client (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_loss	type=check	definition=CHECK login_lost_at IS NULL = login_lost_seen IS NULL AND login_lost_seen IS NULL OR login_lost_seen = ANY ARRAY['no_answer'::text, 'logged_out'::text, 'both'::text] AND cardinalitylost_after_requests <= 3 AND array_positionlost_after_requests, NULL::timestamp with time zone IS NULL	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_one	type=check	definition=CHECK id = 1	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	music_soulseek_source.music_soulseek_source_silence	type=check	definition=CHECK silent >= 0	deferrable=no	valid=yes
+constraint	music_soulseek_source.music_soulseek_source_silence	type=check	definition=CHECK silent >= 0 AND failures >= 0	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_state	type=check	definition=CHECK state_read_at IS NULL = state_seen IS NULL AND state_seen IS NULL OR state_seen = ANY ARRAY['no_answer'::text, 'logged_out'::text, 'logged_in'::text] AND state_words IS NULL OR state_words ~ '^[A-Za-z, ]{1,100}$'::text AND watchdog IS NULL OR watchdog = ANY ARRAY['off'::text, 'on'::text, 'trying'::text, 'vpn'::text] AND shared_folders IS NULL OR shared_folders >= 0 AND shared_files IS NULL OR shared_files >= 0	deferrable=no	valid=yes
 constraint	music_soulseek_source.music_soulseek_source_stop	type=check	definition=CHECK stopped_at IS NULL = stop_kind IS NULL AND stop_kind IS NULL OR stop_kind = ANY ARRAY['lost'::text, 'lost_twice'::text, 'lost_after_requests'::text, 'bans'::text, 'silent'::text] AND stop_seen IS NULL OR stop_seen = ANY ARRAY['no_answer'::text, 'logged_out'::text, 'both'::text] AND cardinalitystop_times <= 10 AND array_positionstop_times, NULL::timestamp with time zone IS NULL AND resumed_at IS NULL = resumed_by IS NULL AND resumed_by IS NULL OR char_lengthresumed_by >= 1 AND char_lengthresumed_by <= 200	deferrable=no	valid=yes
 constraint	music_soulseek_strike.music_soulseek_strike_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

@@ -1114,6 +1114,15 @@ soulseek_search(
 	part->name = g_strdup("Soulseek");
 	part->kind = g_strdup("soulseek");
 	part->mode = AXIS_INDEXER_BY_TEXT;
+	if (ask->kept_only) {
+		if (!axis_music_soulseek_has_kept(data, album->album_id, &have, error))
+			return FALSE;
+		part->asked = part->kept = have;
+		if (!have)
+			part->not_asked = g_strdup("it has no answer that is kept");
+		*result_out = g_steal_pointer(&result);
+		return TRUE;
+	}
 	for (i = 0; i < ask->takeable->len; i++) {
 		const AxisAcquireConsidered *c = g_ptr_array_index(ask->takeable, i);
 		const Read *read = c->data;
@@ -1289,12 +1298,13 @@ count_search(
 	return ok;
 }
 
-gboolean
-axis_music_run_search(
+static gboolean
+run_search(
 	AxisMusic                *self,
 	gint64                    album_id,
 	const gchar              *cause,
 	const gchar              *user,
+	gboolean                  kept_only,
 	GCancellable             *cancellable,
 	AxisAcquireSearchReport  *report_out,
 	GError                  **error
@@ -1315,6 +1325,7 @@ axis_music_run_search(
 	memset(&target, 0, sizeof(target));
 	target.owner_id = album_id;
 	target.person = g_strcmp0(cause, "manual") == 0 || g_strcmp0(cause, "list") == 0;
+	target.kept_only = kept_only;
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
 	/* The first search that asked the indexers and had an answer starts the
@@ -1349,6 +1360,30 @@ axis_music_run_search(
 	if (report_out != NULL)
 		*report_out = report;
 	return TRUE;
+}
+
+gboolean
+axis_music_run_search(
+	AxisMusic                *self,
+	gint64                    album_id,
+	const gchar              *cause,
+	const gchar              *user,
+	GCancellable             *cancellable,
+	AxisAcquireSearchReport  *report,
+	GError                  **error
+){
+	return run_search(self, album_id, cause, user, FALSE, cancellable, report, error);
+}
+
+gboolean
+axis_music_run_list_again(
+	AxisMusic                *self,
+	gint64                    album_id,
+	GCancellable             *cancellable,
+	AxisAcquireSearchReport  *report,
+	GError                  **error
+){
+	return run_search(self, album_id, "list", NULL, TRUE, cancellable, report, error);
 }
 
 gboolean
@@ -1441,8 +1476,9 @@ key_of(
 
 /* The album's search is queued already, by the scheduler say: raised to a
  * person's priority, not left behind the scheduler's backlog, and with @cause
- * "manual" made that person's own (one that is a person's stays theirs).  One
- * that runs is left as it is. */
+ * "manual" made that person's own (one that is a person's stays theirs).  A
+ * manual search that was only to be listed again asks, now that a person wants
+ * one.  One that runs is left as it is. */
 static gboolean
 raise_queued(
 	AxisDbConn   *conn,
@@ -1460,16 +1496,22 @@ raise_queued(
 			" || jsonb_build_object('cause', 'manual') || CASE WHEN $2::text IS NULL THEN '{}'::jsonb"
 			" ELSE jsonb_build_object('user', $2::text) END WHERE dedupe_key = $1 AND state = 'queued'"
 			" AND payload->>'cause' IS DISTINCT FROM 'manual'", 2, params, NULL, error);
+	if (g_strcmp0(cause, "list") == 0 &&
+	    !axis_db_conn_exec(conn, "UPDATE job SET payload = (payload - '" AXIS_MUSIC_SEARCH_KEPT "') || CASE WHEN $2::text IS NULL"
+	        " THEN '{}'::jsonb ELSE jsonb_build_object('user', $2::text) END WHERE dedupe_key = $1 AND state = 'queued'"
+	        " AND payload->'" AXIS_MUSIC_SEARCH_KEPT "' IS NOT NULL", 2, params, NULL, error))
+		return FALSE;
 	return axis_db_conn_exec(conn, "UPDATE job SET priority = 10 WHERE dedupe_key = $1 AND state = 'queued'"
 		" AND priority < 10", 1, params, NULL, error);
 }
 
-gboolean
-axis_music_store_enqueue_search(
+static gboolean
+enqueue_search(
 	AxisDbConn   *conn,
 	gint64        album_id,
 	const gchar  *cause,
 	const gchar  *user,
+	gboolean      kept,
 	gboolean     *created,
 	GError      **error
 ){
@@ -1485,6 +1527,8 @@ axis_music_store_enqueue_search(
 	json_object_set_string_member(payload, "cause", cause);
 	if (user != NULL)
 		json_object_set_string_member(payload, "user", user);
+	if (kept)
+		json_object_set_boolean_member(payload, AXIS_MUSIC_SEARCH_KEPT, TRUE);
 	memset(&spec, 0, sizeof(spec));
 	spec.kind = AXIS_MUSIC_SEARCH_KIND;
 	spec.queue = AXIS_ACQUIRE_SEARCH_QUEUE;
@@ -1496,7 +1540,29 @@ axis_music_store_enqueue_search(
 		return FALSE;
 	if (created != NULL)
 		*created = made;
-	return made || spec.priority == 0 || raise_queued(conn, key, cause, user, error);
+	return made || kept || spec.priority == 0 || raise_queued(conn, key, cause, user, error);
+}
+
+gboolean
+axis_music_store_enqueue_search(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	const gchar  *cause,
+	const gchar  *user,
+	gboolean     *created,
+	GError      **error
+){
+	return enqueue_search(conn, album_id, cause, user, FALSE, created, error);
+}
+
+gboolean
+axis_music_store_enqueue_list_again(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *created,
+	GError     **error
+){
+	return enqueue_search(conn, album_id, "list", NULL, TRUE, created, error);
 }
 
 /* Whether a job of @key is queued or running. */

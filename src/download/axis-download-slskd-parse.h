@@ -334,7 +334,7 @@ axis_slskd_transfer_ended(AxisSlskdTransferState state);
  * @id: (nullable): its id, when that is a UUID; one without can not be asked
  *   to go
  * @why: (nullable): its exception, cleaned: slskd's words or the peer's
- * @restarted: @why is %AXIS_SLSKD_RESTART_WORDS
+ * @restarted: it errored, and @why is %AXIS_SLSKD_RESTART_WORDS and no more
  * @removed: slskd's list shows it no more
  */
 typedef struct

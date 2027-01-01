@@ -708,7 +708,9 @@ axis_slskd_parse_batch(
 		transfer->enqueued_us = time_member(node, "enqueuedAt");
 		transfer->ended_us = time_member(node, "endedAt");
 		transfer->why = axis_download_text_clean(axis_json_string(axis_json_member(node, "exception")), WORDS_MAX);
-		transfer->restarted = transfer->why != NULL && strstr(transfer->why, AXIS_SLSKD_RESTART_WORDS) != NULL;
+		/* (A peer's words are in the same place: its refusal is another state.) */
+		transfer->restarted = transfer->state == AXIS_SLSKD_TRANSFER_ERRORED &&
+			g_strcmp0(transfer->why, AXIS_SLSKD_RESTART_WORDS) == 0;
 		transfer->removed = true_member(node, "removed");
 		{
 			gdouble speed = 0.0;

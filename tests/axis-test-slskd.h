@@ -124,6 +124,8 @@ typedef struct
 	GPtrArray    *searches;	/* AxisTestSlskdSearch */
 	guint         search_busy;	/* so many are answered 429 */
 	guint         search_status;	/* this status for every one; 0: none */
+	gboolean      search_logs_out;	/* and with it the login is lost */
+	guint         delete_status;	/* this status for the deletion of one; 0: none */
 	gint          search_polls;	/* of a new one */
 	gboolean      search_stuck;	/* a cancel does not end it either */
 	gchar        *search_answers;	/* of a new one: a JSON list */

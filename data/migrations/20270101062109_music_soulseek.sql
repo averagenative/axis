@@ -36,11 +36,15 @@ CREATE TABLE music_soulseek_source (
 	id                        smallint    PRIMARY KEY DEFAULT 1,
 	-- The slskd client it uses.  NULL: none is chosen.
 	client_id                 bigint      REFERENCES download_client (id) ON DELETE SET NULL,
-	-- Who confirmed the account that Axis acts under, and at which client.  The
-	-- account's name is not kept.
+	-- Who confirmed the account that Axis acts under, and at which slskd: the
+	-- client, its address and base path, and when its key was set.  It holds
+	-- while the client has the same.  The account's name is not kept.
 	account_confirmed_at      timestamptz,
 	account_confirmed_by      text,
 	account_confirmed_client  bigint      REFERENCES download_client (id) ON DELETE SET NULL,
+	account_confirmed_address text,
+	account_confirmed_path    text,
+	account_confirmed_key_at  timestamptz,
 	-- The pace: the last request to the network, and the schedule's last search.
 	last_request_at           timestamptz,
 	last_scheduled_at         timestamptz,
@@ -72,6 +76,10 @@ CREATE TABLE music_soulseek_source (
 	-- The searches in a row that nobody answered.
 	silent                    integer     NOT NULL DEFAULT 0,
 	rest_until                timestamptz,
+	-- The searches in a row that slskd itself failed to make or to finish, and
+	-- until when it is asked for none after them.
+	failures                  integer     NOT NULL DEFAULT 0,
+	failing_until             timestamptz,
 	-- A stop, which only a person ends.
 	stopped_at                timestamptz,
 	stop_kind                 text,
@@ -85,7 +93,9 @@ CREATE TABLE music_soulseek_source (
 	CONSTRAINT music_soulseek_source_one CHECK (id = 1),
 	CONSTRAINT music_soulseek_source_account CHECK (
 		(account_confirmed_at IS NULL) = (account_confirmed_by IS NULL)
-		AND (account_confirmed_at IS NOT NULL OR account_confirmed_client IS NULL)
+		AND (account_confirmed_at IS NULL) = (account_confirmed_address IS NULL)
+		AND (account_confirmed_at IS NULL) = (account_confirmed_path IS NULL)
+		AND (account_confirmed_at IS NOT NULL OR (account_confirmed_client IS NULL AND account_confirmed_key_at IS NULL))
 		AND (account_confirmed_by IS NULL OR char_length(account_confirmed_by) BETWEEN 1 AND 200)),
 	CONSTRAINT music_soulseek_source_state CHECK (
 		(state_read_at IS NULL) = (state_seen IS NULL)
@@ -97,7 +107,7 @@ CREATE TABLE music_soulseek_source (
 		(login_lost_at IS NULL) = (login_lost_seen IS NULL)
 		AND (login_lost_seen IS NULL OR login_lost_seen IN ('no_answer', 'logged_out', 'both'))
 		AND cardinality(lost_after_requests) <= 3 AND array_position(lost_after_requests, NULL) IS NULL),
-	CONSTRAINT music_soulseek_source_silence CHECK (silent >= 0),
+	CONSTRAINT music_soulseek_source_silence CHECK (silent >= 0 AND failures >= 0),
 	CONSTRAINT music_soulseek_source_stop CHECK (
 		(stopped_at IS NULL) = (stop_kind IS NULL)
 		AND (stop_kind IS NULL OR stop_kind IN ('lost', 'lost_twice', 'lost_after_requests', 'bans', 'silent'))
@@ -142,7 +152,11 @@ CREATE TABLE music_soulseek_search (
 	for_grab        boolean     NOT NULL DEFAULT false,
 	posted_at       timestamptz,
 	ended_at        timestamptz,
+	-- Deleted at slskd, or given up; until then, since when slskd fails to
+	-- delete it, and not tried again before.
 	deleted_at      timestamptz,
+	delete_failed_at timestamptz,
+	delete_next_at  timestamptz,
 	responses       integer,
 	files           integer,
 	locked_files    integer,

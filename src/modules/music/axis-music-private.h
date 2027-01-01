@@ -289,6 +289,20 @@ axis_music_store_enqueue_search(
 	GError      **error
 );
 
+/* The member of a search's job that makes it a manual search listed again
+ * (axis_music_run_list_again()). */
+#define AXIS_MUSIC_SEARCH_KEPT "kept"
+
+/* Queues the album's manual search to be listed again; *@created as above.  A
+ * person's press while it is queued makes it a search that asks. */
+gboolean
+axis_music_store_enqueue_list_again(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *created,
+	GError     **error
+);
+
 /* axis-music-soulseek.c's memory: g_free(). */
 struct _AxisMusicSoulseekMemory *
 axis_music_soulseek_memory_new(void);

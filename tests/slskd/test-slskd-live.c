@@ -413,6 +413,20 @@ test_relay_agent(void)
 	g_assert_nonnull(strstr(note, AXIS_DOWNLOAD_SETUP_FAULT));
 }
 
+/* Whether what it is pointed at is a container of up.sh: this program posts a
+ * search, which a person's own slskd would send to the Soulseek network. */
+static gboolean
+is_throwaway(void)
+{
+	static const gchar own[] = "http://127.0.0.1:";
+	const gchar *port;
+
+	if (!g_str_has_prefix(live.url, own) || !g_str_has_prefix(live.name, "axis-slskd-test-"))
+		return FALSE;
+	port = live.url + strlen(own);
+	return port[0] != '\0' && strspn(port, "0123456789") == strlen(port);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -429,6 +443,11 @@ main(int argc, char **argv)
 	if (live.url == NULL || live.key == NULL || live.name == NULL || live.dir == NULL || live.version == NULL ||
 	    live.mode == NULL)
 		g_error("AXIS_TEST_SLSKD_URL and the rest are not set: run `make check-slskd`");
+	if (!is_throwaway()) {
+		g_printerr("AXIS_TEST_SLSKD_URL and AXIS_TEST_SLSKD_NAME do not name a container of tests/slskd/up.sh: this "
+			"program searches Soulseek through the slskd that it is given. Run `make check-slskd`.\n");
+		return 2;
+	}
 	live.session = soup_session_new_with_options("timeout", 60, NULL);
 	live.t = axis_test_library_new(4);
 	if (live.t == NULL)

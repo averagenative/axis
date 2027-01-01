@@ -287,6 +287,7 @@ post_search(
 		return;
 	}
 	if (self->search_status != 0) {
+		self->logged_in = self->logged_in && !self->search_logs_out;
 		answer_text(answer, self->search_status, "application/json", "\"made up\"");
 		return;
 	}
@@ -633,7 +634,8 @@ dispatch(
 			self->unknown++;
 			answer_text(answer, 405, NULL, "");
 		} else if (search == NULL) {
-			answer_text(answer, 404, NULL, "");
+			answer_text(answer, strcmp(method, "DELETE") == 0 && self->delete_status != 0 ? self->delete_status : 404, NULL,
+				"");
 		} else if (n == 3) {
 			/* (Saved only when it has completed.) */
 			answer_text(answer, 200, "application/json", search->complete && search->answers != NULL ? search->answers :
@@ -643,6 +645,8 @@ dispatch(
 		} else if (strcmp(method, "PUT") == 0) {
 			search->cancelled = TRUE;
 			answer_text(answer, 200, NULL, "");
+		} else if (strcmp(method, "DELETE") == 0 && self->delete_status != 0) {
+			answer_text(answer, self->delete_status, NULL, "");
 		} else if (strcmp(method, "DELETE") == 0) {
 			g_ptr_array_remove(self->searches, search);
 			answer_text(answer, 204, NULL, "");

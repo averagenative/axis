@@ -86,6 +86,7 @@ typedef struct
 	AxisAcquireWant       *want;
 	const gchar           *cause;
 	const gchar           *user;
+	gboolean               kept_only;	/* nobody is asked: what was kept is read */
 	GCancellable          *cancellable;
 	gint64                 now_us;
 	gint64                 plugin_later_us;	/* a plugin said "later": search again then; 0 no */
@@ -1596,6 +1597,7 @@ finish_search(
 		error, "%s%s%s%s", g_strcmp0(s->cause, "scheduled") == 0 ? "Scheduled search. " :
 		g_strcmp0(s->cause, "retry") == 0 ? "Search for the next best. " : g_strcmp0(s->cause, "added") == 0 ?
 		"Search on adding. " : g_strcmp0(s->cause, "profile") == 0 ? "Search after the quality profile changed. " :
+		s->kept_only ? "Manual search, listed again after a later answer. " :
 		g_strcmp0(s->cause, "list") == 0 ? "Manual search. " :
 		g_strcmp0(s->cause, "arrived") == 0 ? "Search after a source's list came. " :
 		"", s->how != NULL && s->how->len > 0 ? s->how->str : "",
@@ -1874,7 +1876,8 @@ note_how(
 		g_string_append(s->how, "; ");
 	s->how_begun = FALSE;
 	g_string_append_printf(s->how, "%s by %s%s%s: %u %s", part->name, axis_indexer_mode_label(part->mode),
-		part->fell_back ? " (the identifier found nothing)" : "", part->cached ? ", from a search a moment ago" : "",
+		part->fell_back ? " (the identifier found nothing)" : "", part->kept ? ", from an answer that was kept" :
+		part->cached ? ", from a search a moment ago" : "",
 		part->n_releases, part->n_releases == 1 ? "release" : "releases");
 }
 
@@ -1921,6 +1924,7 @@ ask_more(
 	guint i;
 
 	request.automatic = s->request.automatic;
+	request.kept_only = s->request.kept_only;
 	note_asked(s, ask->label);
 	if (!axis_indexers_search(s->self->indexers, 0, &request, s->cancellable, &result, &local)) {
 		if (g_error_matches(local, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_CANCELLED)) {
@@ -2006,6 +2010,7 @@ ask_judged_source(
 	ask.cause = s->cause;
 	ask.user = s->user;
 	ask.takeable = takeable;
+	ask.kept_only = s->kept_only;
 	ok = s->self->info->sources->search_judged(s->self->data, s->want, &ask, s->cancellable, result, error);
 	g_clear_pointer(&s->considered, g_ptr_array_unref);
 	s->n_accepted = 0;
@@ -2093,6 +2098,7 @@ ask_indexers(
 	s->source_errors = g_string_new(NULL);
 	/* A person's search (Search now, a manual search) asks every indexer. */
 	s->request.automatic = g_strcmp0(s->cause, "manual") != 0 && g_strcmp0(s->cause, "list") != 0;
+	s->request.kept_only = s->kept_only;
 	more = s->want->asks != NULL && s->want->asks->len > 0;
 	if (s->want->ask_label != NULL)
 		note_asked(s, s->want->ask_label);
@@ -2139,7 +2145,7 @@ ask_indexers(
 		g_string_append(s->how, "no indexer answered");
 	}
 	g_ptr_array_add(s->results, result);
-	s->answered = TRUE;
+	s->answered = !s->kept_only;
 	/* What else the module asks for (none, for every search but an anime
 	 * series'): after the first request, and only when it could be made. */
 	for (i = 0; more && i < s->want->asks->len; i++) {
@@ -2554,6 +2560,7 @@ axis_acquire_run_search(
 	s.self = self;
 	s.cause = cause;
 	s.user = user;
+	s.kept_only = target->kept_only;
 	s.cancellable = cancellable;
 	s.now_us = g_get_real_time();
 	s.deferred = g_ptr_array_new_with_free_func((GDestroyNotify)deferred_free);
@@ -2668,7 +2675,7 @@ axis_acquire_run_search(
 		text = g_strdup_printf("The indexers could not be searched: %s.", s.source_errors->str);
 		goto finish;
 	}
-	report.answered = TRUE;
+	report.answered = !s.kept_only;
 
 	/* 4. Read, match, judge, blocklist, decide, rank. */
 	read_releases(&s);
@@ -2703,7 +2710,10 @@ axis_acquire_run_search(
 		for (i = 0; i < s.considered->len; i++)
 			acceptable += ((const AxisAcquireConsidered *)g_ptr_array_index(s.considered, i))->accepted ? 1 : 0;
 		outcome = "listed";
-		if (s.considered->len == 0)
+		if (s.considered->len == 0 && s.kept_only)
+			text = g_strdup("No release is kept from the answers so far, and nobody was asked again. A manual search "
+				"grabs nothing by itself.");
+		else if (s.considered->len == 0)
 			text = g_strdup_printf("No release was found.%s A manual search grabs nothing by itself.",
 				off_origin_note(&s));
 		else

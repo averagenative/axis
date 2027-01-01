@@ -482,6 +482,8 @@ test_schema_checks(Fixture *fx, gconstpointer data)
 		"INSERT INTO music_soulseek_source (id) VALUES (2)",
 		"INSERT INTO music_soulseek_source (id) VALUES (1)",
 		"UPDATE music_soulseek_source SET account_confirmed_at = now()",
+		"UPDATE music_soulseek_source SET account_confirmed_at = now(), account_confirmed_by = 'root'",
+		"UPDATE music_soulseek_source SET failures = -1",
 		"UPDATE music_soulseek_source SET state_seen = 'logged_in'",
 		"UPDATE music_soulseek_source SET state_seen = 'maybe', state_read_at = now()",
 		"UPDATE music_soulseek_source SET state_words = 'Connected to 203.0.113.9'",
@@ -1197,19 +1199,53 @@ test_not_logged_in(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(posts(fx), ==, 0);
 	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use"), ==, 0);
 	/* Lost between the read and the request: not made, its record deleted,
-	 * and it waits again. */
+	 * and it waits for the login. */
 	fx->slskd->logged_in = TRUE;
 	fx->slskd->search_status = 409;
+	fx->slskd->search_logs_out = TRUE;
 	step(fx, MINUTE);
 	(void)turn(fx);
 	g_assert_cmpuint(posts(fx), ==, 1);
 	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use WHERE made"), ==, 0);
 	assert_row(fx, id, "queued logged_out");
 	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 1);
+	g_assert_cmpint(number(fx, "SELECT failures FROM music_soulseek_source"), ==, 0);
 	fx->slskd->search_status = 0;
+	fx->slskd->logged_in = TRUE;
 	step(fx, MINUTE);
 	(void)turn(fx);
 	assert_row(fx, id, "read");
+}
+
+/* A key that slskd refuses for a search: none was made, so it does not count,
+ * and it is asked again a quarter of an hour later. */
+static void
+test_key_refused(Fixture *fx, gconstpointer data)
+{
+	static const guint status[] = { 401, 403 };
+	guint i;
+
+	(void)data;
+	ready(fx, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(status); i++) {
+		gint64 id = album(fx);
+
+		step(fx, HOUR);
+		fx->slskd->search_status = status[i];
+		axis_test_slskd_forget_calls(fx->slskd);
+		g_assert_true(ask(fx, id, "scheduled"));
+		(void)turn(fx);
+		g_assert_cmpuint(posts(fx), ==, 1);
+		assert_row(fx, id, "queued client");
+		g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use WHERE made"), ==, i);
+		step(fx, 14 * MINUTE);
+		(void)turn(fx);
+		g_assert_cmpuint(posts(fx), ==, 1);
+		fx->slskd->search_status = 0;
+		step(fx, MINUTE);
+		(void)turn(fx);
+		assert_row(fx, id, "read");
+	}
 }
 
 static void
@@ -2182,6 +2218,459 @@ test_crash_before_delete(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 1);
 }
 
+/* ── One press, one slskd, its failures ─────────────────────────── */
+
+/* Runs the album's manual search that is queued, as its job does: how many
+ * there were. */
+static guint
+run_list_job(
+	Fixture *fx,
+	gint64   id
+){
+	guint n = (guint)queued(fx, id, "list");
+	g_autofree gchar *kept = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (n == 0)
+		return 0;
+	kept = q(fx, "SELECT coalesce(payload->>'kept', 'false') FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "' AND state ="
+		" 'queued' AND payload->>'cause' = 'list'");
+	forget_jobs(fx);
+	if (strcmp(kept, "true") == 0)
+		g_assert_true(axis_music_run_list_again(fx->music, id, NULL, NULL, &error));
+	else
+		g_free(search(fx, id, "list"));
+	g_assert_no_error(error);
+	return n;
+}
+
+/* One press of Search by hand is one search of Soulseek and of each indexer:
+ * the queued look that follows its answer asks nobody anew. */
+static void
+test_list_once(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *how = NULL;
+	gint64 id = copperfen(fx);
+	guint n_again = 0;
+	guint asked;
+	guint i;
+
+	(void)data;
+	usenet(fx, "MP3 320");
+	ready(fx, FALSE);
+	g_free(search(fx, id, "list"));
+	asked = axis_test_newznab_n_searches(fx->nzb);
+	g_assert_cmpuint(asked, >, 0);
+	for (i = 0; i < 8; i++) {
+		(void)turn(fx);
+		step(fx, MINUTE);
+		/* (Past what the indexers' answers are reused for.) */
+		axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET created_at = now() - interval '2 hours', expires_at = now() -"
+			" interval '1 hour'");
+		n_again += run_list_job(fx, id);
+	}
+	g_assert_cmpuint(n_again, ==, 1);
+	g_assert_cmpuint(posts(fx), ==, 1);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, asked);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_search"), ==, 1);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	/* The list still has what the indexers said, and how it came. */
+	how = q(fx, "SELECT concat_ws(' ', outcome, (SELECT count(*) FROM music_candidate c WHERE c.search_id = s.id), how) FROM"
+		" music_search s ORDER BY id DESC LIMIT 1");
+	g_test_message("%s", how);
+	g_assert_true(g_str_has_prefix(how, "listed 1 NewsOwl"));
+	g_assert_nonnull(strstr(how, "Soulseek, from an answer that was kept: 0 releases"));
+	g_assert_nonnull(strstr(how, ", from an answer that was kept: 1 release;"));
+}
+
+/* A person's press while the list waits to be shown again asks. */
+static void
+test_list_pressed_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMusicAsked asked;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	usenet(fx, "MP3 320");
+	ready(fx, FALSE);
+	g_free(search(fx, id, "list"));
+	(void)turn(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM job WHERE state = 'queued' AND (payload->>'kept')::boolean"), ==, 1);
+	g_assert_true(axis_music_ask_search(fx->music, id, TRUE, "root", &asked, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM job WHERE state = 'queued' AND payload ? 'kept'"), ==, 0);
+	step(fx, MINUTE);
+	g_assert_cmpuint(run_list_job(fx, id), ==, 1);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 2);
+}
+
+static gpointer
+switch_off(gpointer data)
+{
+	Fixture *fx = data;
+
+	while (posts(fx) == 0)
+		g_usleep(5 * 1000);
+	set(fx, AXIS_MUSIC_SETTING_SOULSEEK, "false");
+	return GUINT_TO_POINTER(posts(fx));
+}
+
+/* Switched off while a busy slskd is waited for: it is not asked again. */
+static void
+test_busy_switched_off(Fixture *fx, gconstpointer data)
+{
+	gint64 id = album(fx);
+	GThread *thread;
+	guint at_off;
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_busy = 2;
+	g_assert_true(ask(fx, id, "manual"));
+	thread = g_thread_new("off", switch_off, fx);
+	(void)turn(fx);
+	at_off = GPOINTER_TO_UINT(g_thread_join(thread));
+	g_assert_cmpuint(posts(fx), ==, at_off);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use WHERE made"), ==, 0);
+	(void)turn(fx);
+	assert_row(fx, id, "dropped");
+}
+
+static gpointer
+half_a_minute(gpointer data)
+{
+	Fixture *fx = data;
+
+	while (posts(fx) == 0)
+		g_usleep(5 * 1000);
+	step(fx, 30);
+	return NULL;
+}
+
+/* The waits count from the request that slskd took, not from the one that it
+ * refused as busy. */
+static void
+test_busy_gap(Fixture *fx, gconstpointer data)
+{
+	GThread *thread;
+	gint64 second;
+	gint64 third;
+
+	(void)data;
+	ready(fx, TRUE);
+	fx->slskd->search_busy = 1;
+	g_assert_true(ask(fx, album(fx), "scheduled"));
+	thread = g_thread_new("clock", half_a_minute, fx);
+	(void)turn(fx);
+	g_thread_join(thread);
+	g_assert_cmpuint(posts(fx), ==, 2);
+	second = album(fx);
+	g_assert_true(ask(fx, second, "manual"));
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 2);
+	assert_row(fx, second, "queued gap");
+	step(fx, 30);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 3);
+	/* And the schedule's 12 minutes. */
+	third = album(fx);
+	g_assert_true(ask(fx, third, "scheduled"));
+	step(fx, 12 * MINUTE - 40);
+	(void)turn(fx);
+	assert_row(fx, third, "queued schedule_gap");
+	step(fx, 15);
+	(void)turn(fx);
+	assert_row(fx, third, "read");
+	/* One use each, though one of them was asked for twice. */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use WHERE made"), ==, 3);
+}
+
+static gpointer
+log_out(gpointer data)
+{
+	Fixture *fx = data;
+
+	while (posts(fx) == 0)
+		g_usleep(5 * 1000);
+	fx->slskd->logged_in = FALSE;
+	return NULL;
+}
+
+/* Nor while the login went meanwhile; the next turn with it makes the search. */
+static void
+test_busy_logged_out(Fixture *fx, gconstpointer data)
+{
+	gint64 id = album(fx);
+	GThread *thread;
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_busy = 1;
+	g_assert_true(ask(fx, id, "manual"));
+	thread = g_thread_new("login", log_out, fx);
+	(void)turn(fx);
+	g_thread_join(thread);
+	g_assert_cmpuint(posts(fx), ==, 1);
+	assert_row(fx, id, "queued logged_out");
+	g_assert_cmpint(number(fx, "SELECT cardinality(lost_after_requests) FROM music_soulseek_source"), ==, 0);
+	fx->slskd->logged_in = TRUE;
+	step(fx, MINUTE);
+	(void)turn(fx);
+	assert_row(fx, id, "read");
+}
+
+/* A search that one slskd cannot delete does not keep another's. */
+static void
+test_delete_blocked(Fixture *fx, gconstpointer data)
+{
+	AxisTestSlskd *now = fx->slskd;
+	AxisTestSlskd *old = axis_test_slskd_new(KEY, fx->folder);
+	gint64 current = fx->client_id;
+	guint i;
+
+	(void)data;
+	old->logged_in = TRUE;
+	axis_test_slskd_set(&old->search_answers, ONE_PEER);
+	old->search_responses = 1;
+	fx->slskd = old;
+	fx->client_id = add_slskd(fx, "The old one");
+	ready(fx, FALSE);
+	g_assert_true(ask(fx, album(fx), "manual"));
+	(void)turn(fx);
+	/* It went away before the search was deleted there. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_search SET deleted_at = NULL");
+	old->down = TRUE;
+	fx->slskd = now;
+	fx->client_id = current;
+	ready(fx, FALSE);
+	for (i = 0; i < 3; i++) {
+		step(fx, MINUTE);
+		g_assert_true(ask(fx, album(fx), "manual"));
+		(void)turn(fx);
+	}
+	g_assert_cmpuint(now->searches->len, ==, 0);
+	g_assert_cmpuint(axis_test_slskd_count(now, DROP), ==, 3);
+	/* The old one's is tried again, and given up after a week. */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_search WHERE deleted_at IS NULL"), ==, 1);
+	step(fx, 7 * 24 * HOUR);
+	(void)turn(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_search WHERE deleted_at IS NULL"), ==, 0);
+	axis_test_slskd_free(old);
+}
+
+/* One that waits to be made again, and whose old record slskd will not delete,
+ * is made all the same after an hour. */
+static void
+test_delete_waiting(Fixture *fx, gconstpointer data)
+{
+	gint64 id = album(fx);
+
+	(void)data;
+	ready(fx, FALSE);
+	g_assert_true(ask(fx, id, "manual"));
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_search SET slskd_id = gen_random_uuid()");
+	fx->slskd->delete_status = 500;
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 1);
+	step(fx, 5 * MINUTE);
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 1);
+	g_assert_cmpuint(posts(fx), ==, 0);
+	step(fx, HOUR);
+	(void)turn(fx);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 1);
+	assert_row(fx, id, "read");
+}
+
+/* slskd's own failures do not use up an album's searches for a year. */
+static void
+test_cap_failed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *why = NULL;
+	gint64 id = album(fx);
+	guint i;
+
+	(void)data;
+	ready(fx, TRUE);
+	fx->slskd->search_status = 500;
+	for (i = 0; i < 3; i++) {
+		g_assert_true(ask(fx, id, "scheduled"));
+		(void)turn(fx);
+		assert_row(fx, id, "lost");
+		step(fx, 13 * MINUTE);
+	}
+	fx->slskd->search_status = 0;
+	step(fx, 30 * 24 * HOUR);
+	(void)ask_why(fx, id, "scheduled", &why);
+	g_assert_null(why);
+	(void)turn(fx);
+	assert_row(fx, id, "read");
+	g_assert_cmpint(number(fx, "SELECT failures FROM music_soulseek_source"), ==, 0);
+}
+
+/* An slskd that fails each search is asked for one an hour, a person's too,
+ * after the third in a row. */
+static void
+test_failing(Fixture *fx, gconstpointer data)
+{
+	static const guint status[] = { 500, 400, 403 };
+	gint64 id = 0;
+	guint i;
+
+	(void)data;
+	ready(fx, TRUE);
+	for (i = 0; i < 3; i++) {
+		fx->slskd->search_status = status[i];
+		id = album(fx);
+		g_assert_true(ask(fx, id, "scheduled"));
+		(void)turn(fx);
+		step(fx, 13 * MINUTE);
+	}
+	g_assert_cmpuint(posts(fx), ==, 3);
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_search SET state = 'dropped', ended_at = now() WHERE state = 'queued'");
+	fx->slskd->search_status = 500;
+	for (i = 0; i < 12; i++) {
+		id = album(fx);
+		g_assert_true(ask(fx, id, i % 2 == 0 ? "manual" : "scheduled"));
+	}
+	(void)turn(fx);
+	assert_row(fx, id, "queued failing");
+	for (i = 0; i < 4 * 60; i++) {
+		step(fx, MINUTE);
+		(void)turn(fx);
+	}
+	g_assert_cmpuint(posts(fx), >=, 6);
+	g_assert_cmpuint(posts(fx), <=, 8);
+	/* One that succeeds ends it. */
+	fx->slskd->search_status = 0;
+	step(fx, HOUR);
+	(void)turn(fx);
+	step(fx, MINUTE);
+	i = posts(fx);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, i + 1);
+	g_assert_cmpint(number(fx, "SELECT (failures = 0 AND failing_until IS NULL)::int FROM music_soulseek_source"), ==, 1);
+}
+
+/* As above, for a request that slskd refused (400), which counts for nothing. */
+static void
+test_cap_not_made(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *why = NULL;
+	gint64 id = album(fx);
+	guint i;
+
+	(void)data;
+	ready(fx, TRUE);
+	fx->slskd->search_status = 400;
+	for (i = 0; i < 3; i++) {
+		g_assert_true(ask(fx, id, "scheduled"));
+		(void)turn(fx);
+		assert_row(fx, id, "not_made");
+		step(fx, 13 * MINUTE);
+	}
+	fx->slskd->search_status = 0;
+	(void)ask_why(fx, id, "scheduled", &why);
+	g_assert_null(why);
+}
+
+/* The client saved again, with what is given of it. */
+static void
+save_slskd(
+	Fixture     *fx,
+	const gchar *address,
+	const gchar *base_path,
+	const gchar *key,
+	gint         priority
+){
+	g_autoptr(GError) error = NULL;
+	AxisDownloadClientSpec spec;
+	gint64 id = 0;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Made up slskd, renamed";
+	spec.kind = AXIS_DOWNLOAD_SLSKD_NAME;
+	spec.address = address;
+	spec.base_path = base_path;
+	spec.priority = priority;
+	spec.enabled = TRUE;
+	spec.secret = key;
+	g_assert_true(axis_downloads_save_client(fx->downloads, fx->client_id, &spec, &id, &error));
+	g_assert_no_error(error);
+}
+
+static gboolean
+confirmed(Fixture *fx)
+{
+	g_autoptr(AxisMusicSoulseek) source = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_music_soulseek_get(fx->music, &source, &error));
+	g_assert_no_error(error);
+	return source->confirmed;
+}
+
+/* The same client with another address, base path or key may be another slskd,
+ * with another account: nothing is sent before that is confirmed. */
+static void
+test_client_changed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestSlskd *other = axis_test_slskd_new(KEY, fx->folder);
+	gint64 id = album(fx);
+	guint there;
+
+	(void)data;
+	other->logged_in = TRUE;
+	ready(fx, FALSE);
+	/* Its name and priority say nothing of which slskd it is. */
+	save_slskd(fx, fx->slskd->base, NULL, NULL, AXIS_DOWNLOAD_PRIORITY_HIGH);
+	g_assert_true(confirmed(fx));
+	/* A search that waited from before is not sent there either. */
+	g_assert_true(ask(fx, id, "manual"));
+	save_slskd(fx, other->base, NULL, NULL, AXIS_DOWNLOAD_PRIORITY_NORMAL);
+	g_assert_false(confirmed(fx));
+	(void)turn(fx);
+	there = axis_test_slskd_count(other, POST);
+	g_assert_false(ask(fx, album(fx), "manual"));
+	assert_row(fx, id, "queued account");
+	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_no_error(error);
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(other, POST), ==, 1);
+	save_slskd(fx, other->base, "/made-up", NULL, AXIS_DOWNLOAD_PRIORITY_NORMAL);
+	g_assert_false(confirmed(fx));
+	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirmed(fx));
+	save_slskd(fx, other->base, "/made-up", "another-made-up-key-55", AXIS_DOWNLOAD_PRIORITY_NORMAL);
+	g_assert_false(confirmed(fx));
+	axis_test_slskd_free(other);
+	g_assert_cmpuint(there, ==, 0);
+	g_assert_cmpuint(posts(fx), ==, 0);
+}
+
+/* 409 though slskd's state says logged in: how often it is asked in an hour. */
+static void
+test_conflict_repeats(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_status = 409;
+	g_assert_true(ask(fx, album(fx), "manual"));
+	for (i = 0; i < 60; i++) {
+		(void)turn(fx);
+		step(fx, MINUTE);
+	}
+	g_assert_cmpuint(posts(fx), ==, 3);	/* at once, and after 15 and 30 minutes: then it is failing */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_use WHERE made"), ==, 0);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 3);
+}
+
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/music/soulseek/" name, Fixture, NULL, func)
 
 int
@@ -2194,6 +2683,7 @@ main(int argc, char **argv)
 	ADD("schedule-off-by-default", test_schedule_off_by_default);
 	ADD("account-first", test_account_first);
 	ADD("account-other-client", test_account_other_client);
+	ADD("client-changed", test_client_changed);
 	ADD("causes", test_causes);
 	ADD("retry-never-searches", test_retry_never_searches);
 	ADD("person-search-six-hours", test_person_search_six_hours);
@@ -2210,12 +2700,20 @@ main(int argc, char **argv)
 	ADD("budget-survives-restart", test_budget_survives_restart);
 	ADD("budget-in-the-job", test_budget_in_the_job);
 	ADD("album-cap", test_album_cap);
+	ADD("cap-failed", test_cap_failed);
+	ADD("cap-not-made", test_cap_not_made);
+	ADD("failing", test_failing);
 	ADD("search-bounded", test_search_bounded);
 	ADD("busy", test_busy);
+	ADD("busy-switched-off", test_busy_switched_off);
+	ADD("busy-logged-out", test_busy_logged_out);
+	ADD("busy-gap", test_busy_gap);
 	ADD("silence-rests", test_silence_rests);
 	ADD("silence-stops", test_silence_stops);
 	ADD("few-files-not-silent", test_few_files_not_silent);
 	ADD("not-logged-in", test_not_logged_in);
+	ADD("conflict-repeats", test_conflict_repeats);
+	ADD("key-refused", test_key_refused);
 	ADD("login-lost-under-five", test_login_lost_under_five);
 	ADD("login-lost-after-requests", test_login_lost_after_requests);
 	ADD("login-lost-short", test_login_lost_short);
@@ -2240,6 +2738,8 @@ main(int argc, char **argv)
 	ADD("hold-swallows-nothing", test_hold_swallows_nothing);
 	ADD("preferred-not-asked", test_preferred_not_asked);
 	ADD("list-grabs-nothing", test_list_grabs_nothing);
+	ADD("list-once", test_list_once);
+	ADD("list-pressed-again", test_list_pressed_again);
 	ADD("no-candidate-release", test_no_candidate_release);
 	ADD("dropped-when-not-needed", test_dropped_when_not_needed);
 	ADD("crash-queued", test_crash_queued);
@@ -2247,5 +2747,7 @@ main(int argc, char **argv)
 	ADD("crash-open", test_crash_open);
 	ADD("slskd-restart-during-search", test_slskd_restart_during_search);
 	ADD("crash-before-delete", test_crash_before_delete);
+	ADD("delete-blocked", test_delete_blocked);
+	ADD("delete-waiting", test_delete_waiting);
 	return g_test_run();
 }

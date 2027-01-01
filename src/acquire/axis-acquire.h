@@ -454,6 +454,9 @@ axis_acquire_search_info_free(AxisAcquireSearchInfo *search);
  *   themselves (Search now, a manual search, a grab of a listed release): the
  *   module's load() lets it pass a hold that stops only automatic searches (a
  *   series brought over and held).  The shared code only carries it.
+ * @kept_only: a search that asks nobody: it reads what the indexers' last
+ *   answers to the same search were and what the module's source that answers
+ *   later was told since (a manual search, listed again)
  * @named_set: by force, the person named what the release is for (@named,
  *   @named_whole): the module binds the grab to exactly that; unset, the
  *   module's force preview proposes what the name and the search suggest
@@ -471,6 +474,7 @@ typedef struct
 	gint64        item_id;
 	gboolean      by_hand;
 	gboolean      person;
+	gboolean      kept_only;
 	gboolean      named_set;
 	const GArray *named;
 	gboolean      named_whole;
@@ -1146,6 +1150,7 @@ typedef struct
  * @takeable: (element-type AxisAcquireConsidered): the indexers' releases that
  *   the module's own judge accepted and that a usable client takes, in no
  *   order; not on the blocklist.  Borrowed, and read again after the ask
+ * @kept_only: it asks nobody, and answers from what it keeps
  *
  * What a source that is asked only for what the indexers do not have is told.
  */
@@ -1155,6 +1160,7 @@ typedef struct
 	const gchar              *cause;
 	const gchar              *user;
 	const GPtrArray          *takeable;
+	gboolean                  kept_only;
 } AxisAcquireSourceAsk;
 
 /**

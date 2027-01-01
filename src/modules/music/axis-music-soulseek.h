@@ -20,6 +20,8 @@
  *    within a day, or lost after each of three requests in a row, and the
  *    source stops until a person has looked.  So it does when nobody at all
  *    answers six searches in a row.
+ *  - An slskd that fails three searches in a row itself is asked for none for
+ *    an hour, and those count for nothing of an album's.
  *
  * The job is the only caller of the downloads layer's calls of a search
  * (download/axis-download-slskd.h), which hold the key.  No name of a peer and
@@ -48,6 +50,17 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SOULSEEK_BUSY_TRIES       2
 #define AXIS_MUSIC_SOULSEEK_BUSY_S           (15 * 60)
 
+/* So many searches in a row that slskd itself failed: none for so long, and so
+ * again after each one more. */
+#define AXIS_MUSIC_SOULSEEK_FAILURES         3
+#define AXIS_MUSIC_SOULSEEK_FAILING_S        (60 * 60)
+
+/* A search that slskd fails to delete is tried again after, and given up
+ * after; one that waits to be made again is given up sooner. */
+#define AXIS_MUSIC_SOULSEEK_DELETE_WAIT_S    (10 * 60)
+#define AXIS_MUSIC_SOULSEEK_DELETE_S         (7 * 24 * 60 * 60)
+#define AXIS_MUSIC_SOULSEEK_DELETE_QUEUED_S  (60 * 60)
+
 /* slskd's state. */
 #define AXIS_MUSIC_SOULSEEK_WATCH_S          60
 #define AXIS_MUSIC_SOULSEEK_LOSS_SHORT_S     (5 * 60)	/* shorter than this is no loss */
@@ -68,7 +81,7 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SOULSEEK_HOLD_S           (60 * 60)
 /* A person's search that could not be sent is dropped. */
 #define AXIS_MUSIC_SOULSEEK_DROP_S           (6 * 60 * 60)
-/* The schedule's searches of one album, in a year. */
+/* The schedule's searches of one album that were answered, in a year. */
 #define AXIS_MUSIC_SOULSEEK_ALBUM_SEARCHES   3
 /* An answer stands for the album's searches: the profile's wait and a day. */
 #define AXIS_MUSIC_SOULSEEK_KEPT_DAYS        8
@@ -88,7 +101,8 @@ typedef enum
  * AxisMusicSoulseek:
  * @on, @on_schedule: the two switches
  * @client_id: the slskd it asks, 0 for none; @client_on: it is switched on
- * @confirmed: a person confirmed the account, for that client
+ * @confirmed: a person confirmed the account, for that client as it is: its
+ *   address, its base path and its key are still those it had then
  *
  * The source as it stands.  Times are microseconds since 1970, 0 for none.
  */
@@ -122,6 +136,8 @@ typedef struct
 	guint                  n_lost_after;
 	guint                  silent;
 	gint64                 rest_until_us;
+	guint                  failures;	/* searches in a row that slskd itself failed */
+	gint64                 failing_until_us;
 	gint64                 stopped_us;
 	gchar                 *stop_kind;	/* "lost", "lost_twice", "lost_after_requests", "bans" or "silent" */
 	gint64                 stop_since_us;
@@ -145,7 +161,8 @@ axis_music_soulseek_get(
 );
 
 /* The slskd client it asks (0: none).  Another one asks for the account to be
- * confirmed again. */
+ * confirmed again, and so does the same one with another address, base path or
+ * key. */
 gboolean
 axis_music_soulseek_choose_client(
 	AxisMusic  *self,
@@ -220,6 +237,15 @@ gboolean
 axis_music_soulseek_usable(
 	AxisMusic  *self,
 	gboolean   *usable,
+	GError    **error
+);
+
+/* Whether an answer of Soulseek's for the album still stands. */
+gboolean
+axis_music_soulseek_has_kept(
+	AxisMusic  *self,
+	gint64      album_id,
+	gboolean   *kept,
 	GError    **error
 );
 

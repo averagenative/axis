@@ -319,6 +319,7 @@ test_description(void)
 	g_autofree gchar *discs = g_strdup_printf("{\"v\":1,\"user\":\"u\",\"folder\":\"a\",\"parts\":[{\"disc\":1,\"batch\":\"%s\","
 		"\"files\":[{\"name\":\"a\\\\1.mp3\",\"size\":1}]},{\"disc\":1,\"batch\":\"00000002-1111-4222-8333-444444444444\","
 		"\"files\":[{\"name\":\"a\\\\2.mp3\",\"size\":1}]}]}", id);
+	guint i;
 
 	g_assert_nonnull(read);
 	g_assert_cmpuint(read->parts->len, ==, 6);
@@ -342,6 +343,89 @@ test_description(void)
 	assert_no_description(dots);
 	assert_no_description(empty);
 	assert_no_description(discs);
+	/* A file of 2 GiB is the largest. */
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *large = g_strdup_printf("{\"v\":1,\"user\":\"u\",\"folder\":\"a\",\"parts\":[{\"disc\":0,\"batch\":"
+			"\"%s\",\"files\":[{\"name\":\"a\\\\1.mp3\",\"size\":%" G_GINT64_FORMAT "}]}]}", id,
+			G_GINT64_CONSTANT(2147483648) + i);
+		g_autoptr(AxisSlskdDescription) taken = i == 0 ? axis_slskd_description_parse(large, strlen(large), NULL) : NULL;
+
+		if (i == 0)
+			g_assert_nonnull(taken);
+		else
+			assert_no_description(large);
+	}
+}
+
+/* A peer's own words are not slskd's restart: that is another state, and its
+ * words and no more. */
+static void
+test_restart_words(void)
+{
+	static const struct
+	{
+		const gchar *state;
+		const gchar *why;
+		gboolean     restarted;
+	} rows[] = {
+		{ "Completed, Errored", "Application shut down", TRUE },
+		{ "Completed, Rejected", "Transfer rejected: Application shut down", FALSE },
+		{ "Completed, Rejected", "Application shut down", FALSE },
+		{ "Completed, Errored", "Transfer failed: Application shut down", FALSE },
+		{ "Completed, Cancelled", "Application shut down", FALSE }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *text = g_strdup_printf("{\"id\":\"00000001-1111-4222-8333-444444444444\",\"username\":\"made up\","
+			"\"transfers\":[{\"id\":\"00000002-1111-4222-8333-444444444444\",\"state\":\"%s\",\"size\":9,\"exception\":\"%s\"}]}",
+			rows[i].state, rows[i].why);
+		g_autoptr(AxisSlskdBatch) batch = axis_slskd_parse_batch(text, strlen(text));
+
+		g_assert_nonnull(batch);
+		g_assert_cmpint(((const AxisSlskdTransfer *)g_ptr_array_index(batch->transfers, 0))->restarted, ==,
+			rows[i].restarted);
+	}
+}
+
+/* The bound of one peer by itself, with room left for its files and for it. */
+static void
+test_peer_bound(void)
+{
+	GString *text = g_string_new("[{\"username\":\"much\",\"files\":[");
+	g_autoptr(AxisSlskdAnswers) answers = NULL;
+	guint k;
+
+	for (k = 0; k < 2001; k++)
+		g_string_append_printf(text, "%s{\"filename\":\"a\\\\%u.mp3\"}", k > 0 ? "," : "", k);
+	g_string_append(text, "]}]");
+	answers = axis_slskd_parse_answers(text->str, text->len);
+	g_string_free(text, TRUE);
+	g_assert_nonnull(answers);
+	g_assert_cmpuint(answers->peers->len, ==, 0);
+	g_assert_cmpuint(answers->n_left_out, ==, 1);
+}
+
+/* 400 transfers of a batch are read, and one of more is said to be cut. */
+static void
+test_batch_bound(void)
+{
+	guint n;
+	guint k;
+
+	for (n = 400; n <= 401; n++) {
+		GString *text = g_string_new("{\"id\":\"00000001-1111-4222-8333-444444444444\",\"username\":\"u\",\"transfers\":[");
+		g_autoptr(AxisSlskdBatch) batch = NULL;
+
+		for (k = 0; k < n; k++)
+			g_string_append_printf(text, "%s{\"state\":\"InProgress\",\"size\":9}", k > 0 ? "," : "");
+		g_string_append(text, "]}");
+		batch = axis_slskd_parse_batch(text->str, text->len);
+		g_string_free(text, TRUE);
+		g_assert_nonnull(batch);
+		g_assert_cmpuint(batch->transfers->len, ==, 400);
+		g_assert_cmpint(batch->cut, ==, n > 400);
+	}
 }
 
 /* ── The fixture ────────────────────────────────────────────────── */
@@ -1282,6 +1366,7 @@ test_batch_made_late(Fixture *fx, gconstpointer data)
 	AxisHttpSession *none = NULL;
 	gint64 id;
 	guint reads;
+	guint drops;
 
 	(void)data;
 	(void)none;
@@ -1312,7 +1397,28 @@ test_batch_made_late(Fixture *fx, gconstpointer data)
 	poll(fx);
 	g_assert_cmpuint(n_removed(fx), ==, 0);
 	g_assert_cmpint(AXIS_SLSKD_LATE_LOOK_S, ==, 3600);
-	axis_download_slskd_forget();	/* an hour later */
+	/* An hour later slskd does not let go of it: the next look is an hour
+	 * after that one. */
+	fx->slskd->cancel_reads = 1000;
+	axis_download_slskd_forget();
+	poll(fx);
+	drops = axis_test_slskd_count(fx->slskd, DROP);
+	g_assert_cmpuint(drops, >, 0);
+	poll(fx);
+	poll(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, drops);
+	/* A look that slskd refused the key for, or did not answer, was none. */
+	axis_test_slskd_transfer(fx->slskd, 1)->cancelling = 1;
+	axis_download_slskd_forget();
+	fx->slskd->batch_status = 401;
+	reads = axis_test_slskd_count(fx->slskd, GET_BATCH);
+	{
+		AxisDownloadPollReport report;
+
+		(void)axis_downloads_poll_client(fx->downloads, fx->client_id, NULL, &report, NULL);
+	}
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, GET_BATCH), ==, reads + 1);
+	fx->slskd->batch_status = 0;
 	poll(fx);
 	g_assert_cmpuint(n_removed(fx), ==, 2);
 	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
@@ -1740,6 +1846,9 @@ main(int argc, char **argv)
 	g_test_add_func("/download/slskd/parse/names", test_parse_names);
 	g_test_add_func("/download/slskd/states", test_states);
 	g_test_add_func("/download/slskd/answer-bounds", test_answer_bounds);
+	g_test_add_func("/download/slskd/peer-bound", test_peer_bound);
+	g_test_add_func("/download/slskd/batch-bound", test_batch_bound);
+	g_test_add_func("/download/slskd/restart-words", test_restart_words);
 	g_test_add_func("/download/slskd/description", test_description);
 	ADD("key-in-header-only", test_key_in_header_only);
 	ADD("endpoints", test_endpoints);

@@ -557,6 +557,7 @@ cached_search(
 	AxisIndexers              *self,
 	gint64                     source_id,
 	const gchar               *key,
+	gboolean                   any_age,
 	AxisIndexerSearchResult  **result,
 	GError                   **error
 ){
@@ -565,7 +566,7 @@ cached_search(
 
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_indexer_store_get_search(conn, source_id, key, result, error);
+	ok = axis_indexer_store_get_search(conn, source_id, key, any_age, result, error);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
 }
@@ -620,6 +621,25 @@ axis_indexer_search_source(
 		return FALSE;
 	}
 
+	/* What it said before, and no request. */
+	if (request->kept_only) {
+		AxisIndexerSearchResult *none;
+
+		if (!cached_search(self, source_id, key, TRUE, result, error))
+			return FALSE;
+		if (*result != NULL)
+			return TRUE;
+		none = g_new0(AxisIndexerSearchResult, 1);
+		none->source_id = source_id;
+		none->mode = AXIS_INDEXER_BY_TEXT;
+		none->n_indexers = -1;
+		none->created_us = none->expires_us = g_get_real_time();
+		none->releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_release_free);
+		none->not_asked = g_strdup("its earlier answer is no longer kept");
+		*result = none;
+		return TRUE;
+	}
+
 	/* One search of a kind at a time: a second one waits for the first
 	 * and reads its result. */
 	flight = g_strdup_printf("%" G_GINT64_FORMAT ":%s", source_id, key);
@@ -628,7 +648,7 @@ axis_indexer_search_source(
 	while (TRUE) {
 		gboolean busy;
 
-		if (!cached_search(self, source_id, key, result, error))
+		if (!cached_search(self, source_id, key, FALSE, result, error))
 			return FALSE;
 		if (*result != NULL)
 			return TRUE;
@@ -656,7 +676,7 @@ axis_indexer_search_source(
 
 	/* The search just ended may have stored this one after it was looked for
 	 * and before this call took its turn. */
-	if (!cached_search(self, source_id, key, result, &failure) || *result != NULL) {
+	if (!cached_search(self, source_id, key, FALSE, result, &failure) || *result != NULL) {
 		g_mutex_lock(&self->lock);
 		g_hash_table_remove(self->inflight, flight);
 		g_cond_broadcast(&self->inflight_done);
