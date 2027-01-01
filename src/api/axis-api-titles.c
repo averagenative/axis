@@ -222,9 +222,9 @@ add_title(
 				"off." : "The Movies module is switched off.", NULL);
 		} else if (g_error_matches(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_PLACEMENT)) {
 			axis_api_call_error(call, 409, "needs-placement", kind == AXIS_REQUEST_SERIES ? "Set a library folder "
-				"and a quality profile for requested series first (Requests, Where approved titles go)." :
-				"Set a library folder and a quality profile for requested movies first (Requests, Where approved "
-				"titles go).", NULL);
+				"and a quality profile for requested series first (Media, Requests, Defaults)." :
+				"Set a library folder and a quality profile for requested movies first (Media, Requests, "
+				"Defaults).", NULL);
 		} else {
 			axis_api_call_busy(call, error);
 		}

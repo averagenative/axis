@@ -187,7 +187,7 @@ Sonarr. With Axis, a small script that the service calls, a bridge, hands
 it to Axis's API instead: `add_movie` and `add_series` take the title's
 TMDb number, which the service has.
 
-1. On **Requests**, under **Where approved titles go**, choose a library
+1. Open **Media**, then **Requests**. In the **Defaults** card, choose a library
    folder and a quality profile for requested movies and for requested
    series. Axis uses them for every title it adds this way, as it does for
    a request that you approve. Without them, a title Axis doesn't have is
@@ -264,7 +264,7 @@ password does not end a token.
 | 409 `refused` with "only a run with a proven version can stand" | The profile's version is not proven | Make trials and prove it |
 | A run in `paused` with a `pause_text` about the playback verdict | The folder's verdict is unknown and not accepted | Accept it (step 8), or connect your media server on **Player compatibility** |
 | 404 `other-listener` on the main port | The API is on its own port | Use the port of `api_listen_port` |
-| 409 `needs-placement` from `add_movie` or `add_series` | No library folder and quality profile are set for requested titles of that kind | Set them on **Requests**, under **Where approved titles go** |
+| 409 `needs-placement` from `add_movie` or `add_series` | No library folder and quality profile are set for requested titles of that kind | Set them in the **Defaults** card of **Media**, **Requests** |
 
 ## Verified
 

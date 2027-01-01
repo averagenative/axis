@@ -4070,7 +4070,7 @@
             }
           },
           "409" : {
-            "description" : "`module-off`: The Movies or TV module is switched off. `needs-placement`: Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Requests, Where approved titles go). `refused`: The Movies or TV module refused to add it; the message says why.",
+            "description" : "`module-off`: The Movies or TV module is switched off. `needs-placement`: Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Media, Requests, Defaults). `refused`: The Movies or TV module refused to add it; the message says why.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4268,7 +4268,7 @@
             }
           },
           "409" : {
-            "description" : "`module-off`: The Movies or TV module is switched off. `needs-placement`: Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Requests, Where approved titles go). `refused`: The Movies or TV module refused to add it; the message says why.",
+            "description" : "`module-off`: The Movies or TV module is switched off. `needs-placement`: Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Media, Requests, Defaults). `refused`: The Movies or TV module refused to add it; the message says why.",
             "content" : {
               "application/json" : {
                 "schema" : {

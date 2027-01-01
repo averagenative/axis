@@ -81,7 +81,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | The details provider has no title of that kind with that number. |
 | 405 | `method` | A method the path does not take. |
 | 409 | `module-off` | The Movies or TV module is switched off. |
-| 409 | `needs-placement` | Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Requests, Where approved titles go). |
+| 409 | `needs-placement` | Axis does not have the title yet, and no library folder and quality profile are set for requested titles of its kind (Media, Requests, Defaults). |
 | 409 | `refused` | The Movies or TV module refused to add it; the message says why. |
 | 413 | `too-large` | The body is over 16 KiB. |
 | 415 | `content-type` | The body is not application/json. |

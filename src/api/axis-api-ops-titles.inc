@@ -65,7 +65,7 @@ static const AxisApiErrorUse add_title_errors[] = {
 	{ 404, "not-found", "The details provider has no title of that kind with that number." },
 	{ 409, "module-off", "The Movies or TV module is switched off." },
 	{ 409, "needs-placement", "Axis does not have the title yet, and no library folder and quality profile are set "
-		"for requested titles of its kind (Requests, Where approved titles go)." },
+		"for requested titles of its kind (Media, Requests, Defaults)." },
 	{ 409, "refused", "The Movies or TV module refused to add it; the message says why." },
 	{ 0, NULL, NULL }
 };
