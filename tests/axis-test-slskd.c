@@ -397,6 +397,8 @@ post_batch(
 	batch->search = g_strdup(axis_json_string(axis_json_member(root, "searchId")));
 	batch->destination = g_strdup(axis_json_string(axis_json_member(axis_json_member(root, "options"), "destination")));
 	g_ptr_array_add(self->batches, batch);
+	if (self->logout_after > 0 && --self->logout_after == 0)
+		self->logged_in = FALSE;
 	failures = g_string_new("[");
 	for (i = 0; i < axis_json_length(files); i++) {
 		const AxisJsonNode *file = axis_json_element(files, i);

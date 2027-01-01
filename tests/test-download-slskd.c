@@ -1383,6 +1383,24 @@ test_batches_apart(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, before + 1);
 	}
 
+	/* The login is lost between two discs: no other is sent, and the first is
+	 * taken back. */
+	{
+		g_autoptr(GBytes) release = describe("a fourth", 30, 2, 2);
+		guint before = axis_test_slskd_count(fx->slskd, POST_BATCH);
+
+		fx->slskd->logout_after = 1;
+		g_assert_cmpint(send(fx, release, &id), ==, AXIS_DOWNLOAD_ERROR_UNDONE);
+		fx->slskd->logged_in = TRUE;
+		assert_state(fx, id, "failed");
+		g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, before + 1);
+		for (i = 0; i < fx->slskd->transfers->len; i++) {
+			const AxisTestSlskdTransfer *transfer = axis_test_slskd_transfer(fx->slskd, i);
+
+			g_assert_true(transfer->removed || strcmp(transfer->user, "a fourth") != 0);
+		}
+	}
+
 	/* A stop of Axis does not wait for the gap. */
 	{
 		g_autoptr(GBytes) release = describe("a third", 20, 2, 2);

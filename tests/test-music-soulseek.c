@@ -1120,10 +1120,19 @@ static void
 test_silence_rests(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *why = NULL;
+	gint64 waiting = album(fx);
 
 	(void)data;
 	ready(fx, FALSE);
-	silence(fx, 5);
+	silence(fx, 4);
+	/* The fifth, and one that was queued before the rest. */
+	g_assert_true(ask(fx, album(fx), "manual"));
+	g_assert_true(ask(fx, waiting, "manual"));
+	(void)turn(fx);
+	step(fx, MINUTE);
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 5);
+	assert_row(fx, waiting, "queued resting");
 	g_assert_false(ask_why(fx, album(fx), "manual", &why));
 	g_assert_nonnull(strstr(why, "rests"));
 	assert_stop(fx, "");
@@ -1345,18 +1354,25 @@ test_half_budget_over_midnight(Fixture *fx, gconstpointer data)
 static void
 test_login_lost_long(Fixture *fx, gconstpointer data)
 {
+	gint64 waiting = album(fx);
+
 	(void)data;
 	ready(fx, FALSE);
 	watch(fx, 2);
 	fx->slskd->logged_in = FALSE;
 	watch(fx, 60);
 	assert_stop(fx, "");	/* 59 minutes after the first read */
+	g_assert_true(ask(fx, waiting, "manual"));
 	watch(fx, 1);
 	assert_stop(fx, "lost");
 	fx->slskd->logged_in = TRUE;
 	watch(fx, 2);
 	assert_stop(fx, "lost");
 	g_assert_false(ask(fx, album(fx), "manual"));
+	/* Nor is one sent that was queued before the stop. */
+	(void)turn(fx);
+	assert_row(fx, waiting, "queued stopped");
+	g_assert_cmpuint(posts(fx), ==, 0);
 	g_assert_cmpint(number(fx, "SELECT (login_lost_at IS NULL AND stop_since IS NOT NULL AND stop_seen = 'logged_out')::int"
 		" FROM music_soulseek_source"), ==, 1);
 }
@@ -1391,9 +1407,24 @@ test_login_lost_twice(Fixture *fx, gconstpointer data)
 	assert_stop(fx, "");
 	step(fx, 20 * HOUR);
 	look(fx);
-	lose_for(fx, 6);
+	fx->slskd->logged_in = FALSE;
+	watch(fx, 7);
+	assert_stop(fx, "lost_twice");	/* while it is still lost */
+	fx->slskd->logged_in = TRUE;
+	look(fx);
 	assert_stop(fx, "lost_twice");
 	g_assert_cmpint(number(fx, "SELECT cardinality(stop_times) FROM music_soulseek_source"), ==, 2);
+	/* Also when nothing looked between its first minute and its end. */
+	g_free(resume(fx));
+	step(fx, 20 * HOUR);
+	look(fx);
+	fx->slskd->logged_in = FALSE;
+	watch(fx, 1);
+	assert_stop(fx, "");
+	step(fx, 6 * MINUTE);
+	fx->slskd->logged_in = TRUE;
+	look(fx);
+	assert_stop(fx, "lost_twice");
 }
 
 /* Stopped, and switched on again by a person. */

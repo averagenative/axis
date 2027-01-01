@@ -1152,7 +1152,9 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	 * only the albums of the folders a person put into it, with their switch
 	 * off (tests/test-music-import-folder.c).  The comparison and the run of
 	 * Fix tags (stage 6) and the plan and the run of new names (stage 8) add no album, and
-	 * have no schedule; the release of the originals that a run kept has one, and adds none either. */
+	 * have no schedule; the release of the originals that a run kept has one, and adds none either.
+	 * The searches of Soulseek (stage 8) are of albums that are there, and their sweep has a
+	 * schedule and adds none. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
@@ -1166,7 +1168,9 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[9].kind, ==, AXIS_MUSIC_MOVE_PLAN_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[10].kind, ==, AXIS_MUSIC_MOVE_RUN_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[11].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[12].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[12].kind, ==, AXIS_MUSIC_SOULSEEK_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[13].kind, ==, AXIS_MUSIC_SOULSEEK_SWEEP_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[14].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
@@ -1174,7 +1178,8 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[3].kind, ==, AXIS_MUSIC_REFRESH_FOLLOWS_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[4].kind, ==, AXIS_MUSIC_IMPORT_FOLDER_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[5].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
-	g_assert_null(axis_music_get_module()->job_schedules[6].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[6].kind, ==, AXIS_MUSIC_SOULSEEK_SWEEP_KIND);
+	g_assert_null(axis_music_get_module()->job_schedules[7].kind);
 	{
 		AxisMusicScheduleReport schedule;
 

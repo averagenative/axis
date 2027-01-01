@@ -133,6 +133,7 @@ typedef struct
 	GPtrArray    *batches;	/* AxisTestSlskdBatch */
 	GPtrArray    *transfers;	/* AxisTestSlskdTransfer */
 	GArray       *plans;	/* AxisTestSlskdBatchPlan, the next first; none: 201, all */
+	guint         logout_after;	/* batches until the login is lost; 0: it is not */
 	guint         cancel_reads;	/* until a cancelled transfer has ended */
 	guint         batch_status;	/* this status for the reading of a batch; 0: none */
 	gchar        *folder_answer;	/* of a peer's folder: JSON; NULL: 404 */

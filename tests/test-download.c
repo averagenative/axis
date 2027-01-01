@@ -1794,10 +1794,11 @@ test_protocol_soulseek(Fixture *fx, gconstpointer data)
 		" AND conname IN ('download_protocol', 'import_protocol', 'music_grab_form', 'music_candidate_form')"
 		" AND pg_get_constraintdef(oid) LIKE '%''soulseek''%' AND pg_get_constraintdef(oid) LIKE '%''usenet''%'"
 		" AND pg_get_constraintdef(oid) LIKE '%''torrent''%'");
-	/* Music's alone: no other module's releases are of it. */
+	/* Music's alone: no other module's releases are of it.  (music_event has a
+	 * kind of that name, for what Soulseek did for an album.) */
 	assert_q(fx, "0", "SELECT count(*) FROM pg_constraint c WHERE contype = 'c'"
 		" AND pg_get_constraintdef(oid) LIKE '%''soulseek''%' AND conrelid::regclass::text NOT IN"
-		" ('download', 'import', 'music_grab', 'music_candidate')");
+		" ('download', 'import', 'music_grab', 'music_candidate', 'music_event')");
 	assert_q(fx, "1", "SELECT count(*) FROM pg_constraint WHERE conname = 'music_blocklist_form'"
 		" AND pg_get_constraintdef(oid) LIKE '%^soulseek:[0-9a-f]{64}$%'"
 		" AND pg_get_constraintdef(oid) LIKE '%^hash:[0-9a-f]{40}$%'");
