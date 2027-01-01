@@ -1734,6 +1734,7 @@ axis_import_client_removals(
 		const gchar *folder = NULL;
 		gboolean torrent = g_strcmp0(axis_db_result_get_text(rows, i, 2), "torrent") == 0;
 		gboolean soulseek = g_strcmp0(axis_db_result_get_text(rows, i, 2), "soulseek") == 0;
+		AxisDownloadFolderEnd its = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
 		gint64 row = 0;
 		gint64 download = 0;
 		GError *local = NULL;
@@ -1743,7 +1744,7 @@ axis_import_client_removals(
 		axis_db_result_get_int64(rows, i, 0, &row);
 		axis_db_result_get_int64(rows, i, 1, &download);
 		removed = axis_downloads_remove_imported_full(self->downloads, download, settings.torrents_remove, &left,
-			&local);
+			&its, &local);
 		if (removed && (torrent || soulseek) && left != NULL)
 			/* Its client said it is in a library folder now (the downloads
 			 * layer's place rule): nothing was deleted there. */
@@ -1752,6 +1753,11 @@ axis_import_client_removals(
 			text = g_strdup("The torrent was removed from its client with its downloaded files; the library's files are "
 				"separate names and were not touched. To leave torrents seeding, set \"After a torrent is imported\" to "
 				"seed.");
+		else if (removed && its != AXIS_DOWNLOAD_FOLDER_NOT_AXIS)
+			/* Its client deletes no files: Axis does (the downloads layer). */
+			text = g_strdup(its == AXIS_DOWNLOAD_FOLDER_ABSENT ?
+				"The download was removed from its client. Its folder there was gone already." :
+				"The download was removed from its client, and Axis deleted its folder there.");
 		else if (removed)
 			/* SABnzbd keeps a completed job's folder: Axis removes it
 			 * (axis-import-folder.c), and says so on its own line. */
@@ -1760,7 +1766,10 @@ axis_import_client_removals(
 			/* Not a failure, never retried: the client said it has no such
 			 * download.  What it left on disk is looked at by the folder
 			 * step (a torrent's leftover files, as a Usenet job's folder). */
-			text = torrent ?
+			text = left != NULL ? g_strdup(left) : its == AXIS_DOWNLOAD_FOLDER_DELETED ?
+				g_strdup("Its client no longer has the download, and Axis deleted its folder there.") :
+				its == AXIS_DOWNLOAD_FOLDER_ABSENT ?
+				g_strdup("Its client no longer has the download, and its folder there was gone already.") : torrent ?
 				g_strdup("The torrent was already gone from its client: something else removed it (a person, a plugin "
 					"of the client or another program), and the client said it no longer has it, so the client deleted "
 					"none of its files now.") :
@@ -1779,6 +1788,9 @@ axis_import_client_removals(
 			/* It never will be: left with its client. */
 			text = g_strdup_printf("It was left with its client: %s", local->message);
 			outcome = "kept";
+		} else if (!removed && its == AXIS_DOWNLOAD_FOLDER_WAITS) {
+			text = g_strdup_printf("Not finished yet: %s", local->message);
+			outcome = "failed";
 		} else if (!removed) {
 			text = g_strdup_printf("Its client could not remove it yet (tried again every hour): %s", local->message);
 			outcome = "failed";
@@ -1807,6 +1819,21 @@ axis_import_client_removals(
 		axis_import_folder_removals(self, import_id, report, error);
 }
 
+/* The folders that the downloads layer removes itself, of downloads that are
+ * no longer at their client, and could not remove at once. */
+static gboolean
+waiting_folders(
+	AxisImport               *self,
+	AxisImportCleanupReport  *report,
+	GError                  **error
+){
+	guint deleted = 0;
+	gboolean ok = axis_downloads_retry_folders(self->downloads, &deleted, error);
+
+	report->folders += deleted;
+	return ok;
+}
+
 gboolean
 axis_import_run_cleanup(
 	AxisImport               *self,
@@ -1833,6 +1860,7 @@ axis_import_run_cleanup(
 		 * leftovers of the downloads removed outside an import are looked at. */
 		(import_id > 0 || axis_import_deleted_downloads(self, 0, &report, error)) &&
 		(import_id > 0 || axis_import_download_folder_removals(self, 0, &report, error)) &&
+		(import_id > 0 || waiting_folders(self, &report, error)) &&
 		(import_id > 0 || sources_gone(self, &report, error)) &&
 		(import_id > 0 || seeding_gone(self, &report, error));
 	if (report_out != NULL)

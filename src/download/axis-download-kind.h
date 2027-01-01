@@ -433,8 +433,9 @@ typedef struct _AxisDownloadKindInfo AxisDownloadKindInfo;
  *   of Axis's category in the client's downloads folder
  *   (AxisDownloadClientInfo.downloads_folder).  After the client's own removal
  *   of a download with its data, Axis removes that folder itself, by the
- *   volume write layer.  %NULL: the client deletes the files.  Last in the
- *   structure
+ *   volume write layer, and tries again later when it cannot
+ *   (axis_downloads_retry_folders()).  %NULL: the client deletes the files.
+ *   Last in the structure
  */
 struct _AxisDownloadKindInfo
 {

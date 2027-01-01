@@ -82,6 +82,7 @@ axis_downloads_new(
 	self->cancel = g_cancellable_new();
 	g_mutex_init(&self->lock);
 	g_mutex_init(&self->listener_lock);
+	g_mutex_init(&self->folder_lock);
 	self->clients = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, client_state_free);
 	self->sending = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	self->started_us = g_get_real_time();
@@ -125,6 +126,7 @@ axis_downloads_unref(AxisDownloads *self)
 	g_ptr_array_unref(self->kinds);
 	g_mutex_clear(&self->lock);
 	g_mutex_clear(&self->listener_lock);
+	g_mutex_clear(&self->folder_lock);
 	g_object_unref(self->cancel);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)

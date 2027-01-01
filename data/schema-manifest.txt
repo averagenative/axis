@@ -1158,6 +1158,7 @@ column	download.eta_s	type=bigint	null=yes	default=	identity=	generated=
 column	download.failure	type=text	null=yes	default=	identity=	generated=
 column	download.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	download.folder_removal	type=text	null=yes	default=	identity=	generated=
+column	download.folder_removal_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	download.folder_removal_text	type=text	null=yes	default=	identity=	generated=
 column	download.id	type=bigint	null=no	default=	identity=always	generated=
 column	download.info_hash	type=text	null=yes	default=	identity=	generated=
@@ -5113,6 +5114,7 @@ index	music_artist.music_artist_profile	unique=no	definition=USING btree (profil
 index	music_artist.music_artist_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_artist_folder.music_artist_folder_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_beside.music_beside_download	unique=no	definition=USING btree (download_id)	valid=yes
+index	music_blocklist.music_blocklist_ended	unique=no	definition=USING btree (expires_at, id) WHERE (expires_at IS NOT NULL)	valid=yes
 index	music_blocklist.music_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
 index	music_disk_unit.music_disk_unit_album	unique=no	definition=USING btree (album_id) WHERE (album_id IS NOT NULL)	valid=yes
 index	music_disk_unit.music_disk_unit_answer	unique=no	definition=USING btree (answer_title_id) WHERE (answer_title_id IS NOT NULL)	valid=yes

@@ -668,6 +668,7 @@ typedef struct
 	gboolean     look_only;	/* ask where it is, and remove nothing */
 	gboolean     note_place;	/* without its data: ask where it is all the same */
 	const gchar *id_text;	/* a person's removal: looked at again; else NULL */
+	gint64       download_id;	/* whose removal it is, for a kind with ref_of */
 	gboolean     already;	/* removed or gone by the time its turn came */
 	gchar       *left;	/* removed without its data after all: why (owned) */
 	gchar       *folder;	/* the client deletes no files: the folder that Axis removes, as the client sees
@@ -693,14 +694,16 @@ its_folder(
 /* The folder @folder of a download, as its client sees it, goes with what is
  * in it, by the volume write layer: a link in it as a link, none followed.
  * One that Axis will not remove is left where it is, and *@why says why; one
- * that is not there is as good as removed.  Fails when its volume is not there
- * or cannot be written to now, for the removal to be tried again. */
+ * that is not there is as good as removed, and *@absent says so.  Fails when
+ * its volume is not there or cannot be written to now, for the removal to be
+ * tried again. */
 static gboolean
 remove_its_folder(
 	AxisDownloads  *self,
 	gint64          client_id,
 	const gchar    *folder,
 	gchar         **why,
+	gboolean       *absent,
 	GError        **error
 ){
 	g_autoptr(AxisVolumeGuard) guard = NULL;
@@ -721,6 +724,7 @@ remove_its_folder(
 	guint i;
 
 	*why = NULL;
+	*absent = FALSE;
 	if (folder[0] == '\0') {
 		*why = g_strdup("Axis does not know the client's downloads folder.");
 		return TRUE;
@@ -755,8 +759,10 @@ remove_its_folder(
 	guard = axis_volume_guard_acquire(self->storage, volume, AXIS_VOLUME_INTENT_WRITE, &local);
 	fd = guard != NULL ? axis_volume_guard_open_dir(guard, parent, &local) : -1;
 	if (fd < 0) {
-		if (guard != NULL && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+		if (guard != NULL && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+			*absent = TRUE;
 			return TRUE;
+		}
 		if (guard != NULL && g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
 			*why = g_strdup_printf("the way to %s leads through a symbolic link or onto another filesystem.", folder);
 			return TRUE;
@@ -774,7 +780,9 @@ remove_its_folder(
 	}
 	switch (outcome) {
 	case AXIS_VOLUME_FOLDER_REMOVED:
+		break;
 	case AXIS_VOLUME_FOLDER_GONE:
+		*absent = TRUE;
 		break;
 	case AXIS_VOLUME_FOLDER_NOT_FOLDER:
 		*why = g_strdup_printf("%s is not a folder (a symbolic link is never followed).", folder);
@@ -789,6 +797,151 @@ remove_its_folder(
 		*why = g_strdup_printf("%s changed while Axis looked at it.", folder);
 		break;
 	}
+	return TRUE;
+}
+
+/* Records that the folder of @download_id could not be removed (@words), since
+ * when, and, but for the removal after an import (@state "imported"), which its
+ * import tries again, that it is still to go and that its client let go of it.
+ * *@given_up: it has been tried for AXIS_DOWNLOAD_FOLDER_TRIES_S. */
+static gboolean
+note_folder_waits(
+	AxisDownloads  *self,
+	gint64          download_id,
+	const gchar    *state,
+	const gchar    *words,
+	gboolean       *given_up,
+	GError        **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	g_autofree gchar *after = axis_download_int_text(AXIS_DOWNLOAD_FOLDER_TRIES_S);
+	const gchar *params[4];
+
+	params[0] = id_text;
+	params[1] = state;
+	params[2] = words;
+	params[3] = after;
+	if (!axis_db_pool_exec(self->pool, "UPDATE download SET"
+	        " folder_removal_since = coalesce(folder_removal_since, now()),"
+	        " state = CASE WHEN state IN ('removed', 'gone') THEN state ELSE $2::text END,"
+	        " finished_at = coalesce(finished_at, now()), rate_bps = NULL, eta_s = NULL,"
+	        " folder_removal = CASE WHEN $2::text = 'imported' THEN folder_removal ELSE 'pending' END,"
+	        " folder_removal_text = CASE WHEN $2::text = 'imported' THEN folder_removal_text ELSE left($3, 1000) END,"
+	        " updated_at = now() WHERE id = $1::bigint"
+	        " RETURNING folder_removal_since < now() - $4::bigint * interval '1 second'", 4, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0)
+		axis_db_result_get_boolean(row, 0, 0, given_up);
+	return TRUE;
+}
+
+/* After an import: its folder went, or is left. */
+static gboolean
+forget_folder_waits(
+	AxisDownloads  *self,
+	gint64          download_id,
+	GError        **error
+){
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	const gchar *params[1];
+
+	params[0] = id_text;
+	return axis_db_pool_exec(self->pool, "UPDATE download SET folder_removal_since = NULL WHERE id = $1::bigint"
+		" AND folder_removal_since IS NOT NULL", 1, params, NULL, error);
+}
+
+/* Records what became of a folder that is Axis's to remove. */
+static gboolean
+note_folder_end(
+	AxisDownloads          *self,
+	gint64                  download_id,
+	AxisDownloadFolderEnd   end,
+	GError                **error
+){
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	const gchar *params[3];
+
+	params[0] = id_text;
+	params[1] = end == AXIS_DOWNLOAD_FOLDER_ABSENT ? "gone" : "done";
+	params[2] = end == AXIS_DOWNLOAD_FOLDER_ABSENT ? "It was not there any more." : "Axis deleted it.";
+	/* (Two removals at once: the second finds none, and the first deleted it.) */
+	if (!axis_db_pool_exec(self->pool, "UPDATE download SET folder_removal = $2, folder_removal_text = $3,"
+	        " folder_removal_since = NULL, updated_at = now() WHERE id = $1::bigint"
+	        " AND folder_removal IS DISTINCT FROM 'done'", 3, params, NULL, error))
+		return FALSE;
+	notify_one(self, download_id);
+	return TRUE;
+}
+
+/* The folder @folder of @download_id, which its client let go of (@state:
+ * "removed", or "gone" when it did not have it; "imported" after its import),
+ * goes, with folder_lock held; *@end says how, and *@left why when it stays.
+ * One that cannot go now is recorded as still to go, and this fails, until it
+ * has been tried for long enough. */
+static gboolean
+settle_its_folder(
+	AxisDownloads          *self,
+	gint64                  download_id,
+	gint64                  client_id,
+	const gchar            *folder,
+	const gchar            *state,
+	gchar                 **left,
+	AxisDownloadFolderEnd  *end,
+	GError                **error
+){
+	g_autoptr(GError) local = NULL;
+	g_autoptr(GError) unwritten = NULL;
+	g_autofree gchar *words = NULL;
+	gboolean absent = FALSE;
+	gboolean given_up = FALSE;
+
+	g_clear_pointer(left, g_free);
+	if (remove_its_folder(self, client_id, folder, left, &absent, &local)) {
+		*end = *left != NULL ? AXIS_DOWNLOAD_FOLDER_LEFT : absent ? AXIS_DOWNLOAD_FOLDER_ABSENT :
+			AXIS_DOWNLOAD_FOLDER_DELETED;
+		return TRUE;
+	}
+	words = g_strdup_printf("Its client let go of it, but its folder there, %s, could not be deleted yet. Axis tries "
+		"again every hour. The reason: %s", folder, local->message);
+	if (!note_folder_waits(self, download_id, state, words, &given_up, &unwritten))
+		g_warning("downloads: download %" G_GINT64_FORMAT ": that its folder is still to be deleted could not be "
+			"recorded: %s", download_id, unwritten->message);
+	if (given_up) {
+		*left = g_strdup_printf("Axis could not delete %s for %d days and does not try again (%s). It can be deleted by "
+			"hand.", folder, AXIS_DOWNLOAD_FOLDER_TRIES_S / 86400, local->message);
+		*end = AXIS_DOWNLOAD_FOLDER_LEFT;
+		return TRUE;
+	}
+	*end = AXIS_DOWNLOAD_FOLDER_WAITS;
+	notify_one(self, download_id);
+	g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED,
+		"its client let go of it, but its folder there could not be deleted yet, and Axis tries again every hour: %s",
+		local->message);
+	return FALSE;
+}
+
+/* Whether another record has @download_id's identifier at its client now: a
+ * later one, or any when @download_id itself was never sent.  (Only for a kind
+ * whose identifiers Axis chooses: a record that was never sent has one.) */
+static gboolean
+reference_is_anothers(
+	AxisDownloads  *self,
+	gint64          download_id,
+	gboolean       *anothers,
+	GError        **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id_text = axis_download_int_text(download_id);
+	const gchar *params[1];
+
+	params[0] = id_text;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download me JOIN download o ON o.client_id = me.client_id"
+	        " AND o.client_ref = me.client_ref AND o.id <> me.id WHERE me.id = $1::bigint"
+	        " AND o.state NOT IN ('removed', 'gone') AND NOT (o.state = 'failed' AND o.sent_at IS NULL)"
+	        " AND (o.id > me.id OR (me.state = 'failed' AND me.sent_at IS NULL)) LIMIT 1", 1, params, &row, error))
+		return FALSE;
+	*anothers = axis_db_result_get_n_rows(row) > 0;
 	return TRUE;
 }
 
@@ -816,6 +969,17 @@ remove_ask(
 	}
 	if (call->look_only)
 		return TRUE;
+	if (kind->ref_of != NULL) {
+		gboolean anothers = FALSE;
+
+		if (!reference_is_anothers(self, call->download_id, &anothers, error))
+			return FALSE;
+		if (anothers) {
+			g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID,
+				"Another download has its identifier at the client now, so the client was not asked to remove it.");
+			return FALSE;
+		}
+	}
 	g_clear_pointer(&call->folder, g_free);
 	if (with_data && kind->folder_name != NULL)
 		call->folder = its_folder(kind, conn->target->info, call->client_ref);
@@ -857,6 +1021,107 @@ left_words(const gchar *why)
 {
 	return g_strdup_printf("Removed from its client without its data. Its files were left where they are: %s",
 		why != NULL ? why : "they are in a library folder.");
+}
+
+/* The same of a download whose folder is Axis's to remove, @gone when its
+ * client did not have it. */
+static gchar *
+folder_left_words(
+	const gchar *why,
+	gboolean     gone
+){
+	return gone ? g_strdup_printf("Its client no longer had it. Its files were left where they are: %s", why) :
+		left_words(why);
+}
+
+/* Once more the folder of @download_id, removed from its client or gone from
+ * it, when that is still to go; no client is asked.  *@tried: it was. */
+static gboolean
+retry_folder(
+	AxisDownloads          *self,
+	gint64                  download_id,
+	gboolean               *tried,
+	gchar                 **left,
+	AxisDownloadFolderEnd  *end,
+	GError                **error
+){
+	g_autoptr(AxisDownloadInfo) info = NULL;
+	g_autoptr(AxisDownloadClientInfo) client = NULL;
+	g_autoptr(GMutexLocker) turn = g_mutex_locker_new(&self->folder_lock);
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *folder = NULL;
+	const AxisDownloadKindInfo *kind;
+	gboolean gone;
+	gboolean anothers = FALSE;
+
+	*tried = FALSE;
+	/* Read with the turn held: another try may have just done it. */
+	if (!axis_downloads_get(self, download_id, &info, error))
+		return FALSE;
+	if (info->protocol != AXIS_DOWNLOAD_SOULSEEK || g_strcmp0(info->folder_removal, "pending") != 0 ||
+	    (info->state != AXIS_DOWNLOAD_REMOVED && info->state != AXIS_DOWNLOAD_GONE))
+		return TRUE;
+	*tried = TRUE;
+	gone = info->state == AXIS_DOWNLOAD_GONE;
+	if (info->client_id != 0 && !axis_downloads_get_client(self, info->client_id, &client, error))
+		return FALSE;
+	kind = client != NULL ? axis_downloads_find_kind(self, client->kind) : NULL;
+	if (client == NULL)
+		why = g_strdup("its client is no longer set up in Axis, so Axis does not know where they are.");
+	else if (kind == NULL || kind->folder_name == NULL || info->client_ref == NULL)
+		why = g_strdup("Axis does not know where its client keeps them.");
+	else if (!reference_is_anothers(self, download_id, &anothers, error))
+		return FALSE;
+	else if (anothers)
+		why = g_strdup("a later download has the same folder.");
+	if (why != NULL) {
+		*end = AXIS_DOWNLOAD_FOLDER_LEFT;
+	} else {
+		folder = its_folder(kind, client, info->client_ref);
+		if (!settle_its_folder(self, download_id, info->client_id, folder, gone ? "gone" : "removed", &why, end, error))
+			return FALSE;
+	}
+	if (*end == AXIS_DOWNLOAD_FOLDER_LEFT) {
+		*left = folder_left_words(why, gone);
+		return axis_downloads_note_left(self, download_id, *left, error);
+	}
+	return note_folder_end(self, download_id, *end, error);
+}
+
+gboolean
+axis_downloads_retry_folders(
+	AxisDownloads  *self,
+	guint          *deleted,
+	GError        **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	guint i;
+
+	if (deleted != NULL)
+		*deleted = 0;
+	if (!axis_db_pool_exec(self->pool, "SELECT id FROM download WHERE folder_removal = 'pending'"
+	        " AND protocol = 'soulseek' AND state IN ('removed', 'gone') ORDER BY updated_at, id LIMIT "
+	        G_STRINGIFY(AXIS_DOWNLOAD_FOLDER_BATCH), 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisDownloadFolderEnd end = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *left = NULL;
+		gboolean tried = FALSE;
+		gint64 id = 0;
+
+		axis_db_result_get_int64(rows, i, 0, &id);
+		if (!retry_folder(self, id, &tried, &left, &end, &local)) {
+			/* Its disk cannot be written to yet; or it was deleted meanwhile. */
+			if (local->domain == AXIS_DOWNLOAD_ERROR)
+				continue;
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		if (end == AXIS_DOWNLOAD_FOLDER_DELETED && deleted != NULL)
+			(*deleted)++;
+	}
+	return TRUE;
 }
 
 gboolean
@@ -944,6 +1209,7 @@ remove_recorded(
 	g_autofree gchar *id_text = NULL;
 	g_autofree gchar *left_why = NULL;
 	g_autofree gchar *folder = NULL;
+	AxisDownloadFolderEnd folder_end = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
 	const gchar *params[2];
 	RemoveCall call;
 
@@ -957,6 +1223,21 @@ remove_recorded(
 		return FALSE;
 	}
 	if (info->state == AXIS_DOWNLOAD_REMOVED || info->state == AXIS_DOWNLOAD_GONE) {
+		/* Its client let go of it, and its folder, Axis's to remove, could not
+		 * go then: that alone is asked again. */
+		if (delete_data) {
+			AxisDownloadFolderEnd end = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
+			g_autofree gchar *text = NULL;
+			gboolean tried = FALSE;
+
+			if (!retry_folder(self, download_id, &tried, &text, &end, error))
+				return FALSE;
+			if (tried) {
+				if (left != NULL)
+					*left = g_steal_pointer(&text);
+				return TRUE;
+			}
+		}
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID,
 			"That download is no longer at its client.");
 		return FALSE;
@@ -975,6 +1256,7 @@ remove_recorded(
 	call.note_place = note_place;
 	call.torrent = info->protocol == AXIS_DOWNLOAD_TORRENT;
 	call.id_text = id_text;
+	call.download_id = download_id;
 	params[0] = id_text;
 	{
 		GError *local = NULL;
@@ -985,10 +1267,17 @@ remove_recorded(
 		/* A client that deletes no files: the download's folder is Axis's to
 		 * remove, once the client has let go of it or says it does not have it. */
 		if (folder != NULL && !call.already &&
-		    (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) &&
-		    !remove_its_folder(self, info->client_id, folder, &left_why, error)) {
-			g_clear_error(&local);
-			return FALSE;
+		    (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE))) {
+			gboolean settled;
+
+			g_mutex_lock(&self->folder_lock);
+			settled = settle_its_folder(self, download_id, info->client_id, folder, asked ? "removed" : "gone", &left_why,
+				&folder_end, error);
+			g_mutex_unlock(&self->folder_lock);
+			if (!settled) {
+				g_clear_error(&local);
+				return FALSE;
+			}
 		}
 		if (!asked) {
 			/* The client no longer has it: it is gone, as tracking would
@@ -1007,12 +1296,15 @@ remove_recorded(
 					return FALSE;
 				}
 				if (left_why != NULL) {
-					g_autofree gchar *text = left_words(left_why);
+					g_autofree gchar *text = folder != NULL ? folder_left_words(left_why, TRUE) : left_words(left_why);
 
 					if (!axis_downloads_note_left(self, download_id, text, error)) {
 						g_error_free(local);
 						return FALSE;
 					}
+				} else if (folder != NULL && !note_folder_end(self, download_id, folder_end, error)) {
+					g_error_free(local);
+					return FALSE;
 				}
 				notify_one(self, download_id);
 			}
@@ -1062,6 +1354,8 @@ remove_recorded(
 			*left = g_steal_pointer(&text);
 		return TRUE;
 	}
+	if (folder != NULL)
+		return note_folder_end(self, download_id, folder_end, error);
 	notify_one(self, download_id);
 	return TRUE;
 }
@@ -1079,7 +1373,7 @@ axis_downloads_note_left(
 	params[0] = id_text;
 	params[1] = text;
 	if (!axis_db_pool_exec(self->pool, "UPDATE download SET folder_removal = 'left', folder_removal_text = left($2, 1000),"
-	        " updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error))
+	        " folder_removal_since = NULL, updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error))
 		return FALSE;
 	notify_one(self, download_id);
 	return TRUE;
@@ -1121,17 +1415,19 @@ axis_downloads_remove_imported(
 	gboolean        torrents,
 	GError        **error
 ){
-	return axis_downloads_remove_imported_full(self, download_id, torrents, NULL, error);
+	return axis_downloads_remove_imported_full(self, download_id, torrents, NULL, NULL, error);
 }
 
 gboolean
 axis_downloads_remove_imported_full(
-	AxisDownloads  *self,
-	gint64          download_id,
-	gboolean        torrents,
-	gchar         **left,
-	GError        **error
+	AxisDownloads          *self,
+	gint64                  download_id,
+	gboolean                torrents,
+	gchar                 **left,
+	AxisDownloadFolderEnd  *folder_out,
+	GError                **error
 ){
+	AxisDownloadFolderEnd folder_end = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
 	g_autoptr(AxisDownloadInfo) info = NULL;
 	g_autofree gchar *folder = NULL;
 	GError *local = NULL;
@@ -1140,6 +1436,8 @@ axis_downloads_remove_imported_full(
 
 	if (left != NULL)
 		*left = NULL;
+	if (folder_out != NULL)
+		*folder_out = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
 	if (!axis_downloads_get(self, download_id, &info, error))
 		return FALSE;
 	if (info->state != AXIS_DOWNLOAD_IMPORTED) {
@@ -1164,17 +1462,31 @@ axis_downloads_remove_imported_full(
 	call.client_ref = info->client_ref;
 	call.delete_data = TRUE;
 	call.torrent = info->protocol == AXIS_DOWNLOAD_TORRENT;
+	call.download_id = download_id;
 	asked = axis_download_with_client(self, info->client_id, NULL, remove_call, &call, NULL, &local);
 	folder = call.folder;
-	if (folder != NULL && (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) &&
-	    !remove_its_folder(self, info->client_id, folder, &call.left, error)) {
-		g_clear_error(&local);
-		return FALSE;
+	if (folder != NULL && (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE))) {
+		gboolean settled;
+
+		g_mutex_lock(&self->folder_lock);
+		settled = settle_its_folder(self, download_id, info->client_id, folder, "imported", &call.left, &folder_end,
+			error);
+		g_mutex_unlock(&self->folder_lock);
+		if (folder_out != NULL)
+			*folder_out = folder_end;
+		if (!settled || !forget_folder_waits(self, download_id, error)) {
+			g_clear_error(&local);
+			g_free(call.left);
+			return FALSE;
+		}
 	}
 	if (!asked) {
-		if (call.left != NULL)
+		if (call.left != NULL) {
 			g_message("downloads: download %" G_GINT64_FORMAT ": its files were left where they are: %s", download_id,
 				call.left);
+			if (left != NULL && folder != NULL)
+				*left = folder_left_words(call.left, TRUE);
+		}
 		g_free(call.left);
 		g_propagate_error(error, local);
 		return FALSE;

@@ -50,6 +50,7 @@ struct _AxisDownloads
 	GPtrArray             *kinds;	/* const AxisDownloadKindInfo * */
 	AxisDownloadTuning     tuning;
 	gint64                 started_us;	/* when this layer was made: Axis's start */
+	GMutex                 folder_lock;	/* held while Axis removes the folder of a download and records it */
 	gint                   fault;	/* atomic AxisDownloadFault */
 	GCancellable          *cancel;
 	gint                   stopped;	/* atomic */

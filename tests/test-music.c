@@ -2146,6 +2146,35 @@ test_sent_later(Fixture *fx, gconstpointer data)
 	axis_acquire_free(acquire);
 }
 
+/* (Review of 285.)  The daemon stopped between the sending and the record, and
+ * the release's name has two spaces in a row, as a peer's folder may. */
+static void
+test_sent_once(Fixture *fx, gconstpointer data)
+{
+	AxisAcquireOwnerInfo info;
+	AxisAcquireSearchReport report;
+	AxisAcquire *acquire;
+	gint64 album;
+
+	(void)data;
+	lane_begin(fx, &info);
+	album = copperfen(fx);
+	two_flacs(fx);
+	info.sends_later = lane_sends_later;
+	info.claim_waits = lane_claim_waits;
+	acquire = lane_acquire(fx, &info);
+	lane.later = TRUE;
+	report = lane_search(acquire, album);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'soulseek', release_name = 'Made Up  (2031)  FLAC'");
+	g_assert_cmpint(lane_send(acquire, album, report.grab_id, NULL), ==, AXIS_ACQUIRE_GRAB_SENT);
+	g_assert_cmpuint(lane.n_added, ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET download_id = NULL, sent_at = NULL");
+	lane_send(acquire, album, report.grab_id, NULL);
+	g_assert_cmpuint(lane.n_added, ==, 1);
+	axis_acquire_free(acquire);
+}
+
 /* A grab of Copperfen Nights whose Soulseek download failed (@sent: after
  * its client took it), as the downloads layer records it. */
 static gint64
@@ -2181,6 +2210,56 @@ outcome_of(
 		" b.expires_at IS NULL THEN 'for ever' ELSE 'until' END FROM music_blocklist b), 'none') || '|' || (SELECT"
 		" count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "') FROM music_grab g WHERE g.id = %" G_GINT64_FORMAT,
 		grab);
+}
+
+static gchar *
+lane_folder_name(const AxisDownloadKindInfo *self, const gchar *client_ref)
+{
+	return g_strdup(client_ref);
+}
+
+/* A failed download's folder that could not be deleted yet, because nothing on
+ * disk may be changed: its client has nothing of it any more, so the grab's
+ * removal is done, and the grab and the download both say that the folder is
+ * still to go, which the downloads layer tries again. */
+static void
+test_folder_waits(Fixture *fx, gconstpointer data)
+{
+	static AxisDownloadKindInfo kind;
+	AxisAcquireOwnerInfo info;
+	AxisAcquire *acquire;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(fx->disk, "lane", NULL);
+	g_autofree gchar *now = NULL;
+	gint64 album;
+	gint64 client;
+	gint64 grab;
+
+	(void)data;
+	lane_begin(fx, &info);
+	kind = lane_kind;
+	kind.name = "testlanefolder";
+	kind.folder_name = lane_folder_name;
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &kind, &error));
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'testlanefolder', downloads_folder = '/lane'"
+		" WHERE kind = 'testlane'");
+	client = query_int(fx, "SELECT id FROM download_client WHERE kind = 'testlanefolder'");
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, client, "/lane", fx->volume_id, "lane", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	album = copperfen(fx);
+	two_flacs(fx);
+	info.sends_later = lane_sends_later;
+	info.claim_waits = lane_claim_waits;
+	acquire = lane_acquire(fx, &info);
+	grab = failed_grab(fx, acquire, album, TRUE);
+	lane_follow(acquire);
+	now = q(fx, "SELECT g.removal || ' ' || d.state || ' ' || d.folder_removal || ' ' || g.removal_text FROM music_grab g"
+		" JOIN download d ON d.id = g.download_id WHERE g.id = %" G_GINT64_FORMAT, grab);
+	g_test_message("%s", now);
+	g_assert_true(g_str_has_prefix(now, "done removed pending Its client let go of it, but its folder there, /lane/"));
+	axis_acquire_free(acquire);
 }
 
 /* The module says what a failure means, or that it is not to act yet; with
@@ -2385,6 +2464,10 @@ test_blocklist_ends(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpstr(keys, ==, PEER_KEY " name:1:2:made up name:1:2:for ever");
 	}
+	/* Nor does another failure with no end take the place of the first. */
+	block(fx, acquire, album, "1:2:for ever", "stalled", 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist WHERE reason = 'failed' AND key ="
+		" 'name:1:2:for ever' AND expires_at IS NULL"), ==, 1);
 	/* A person's has no end, and keeps none. */
 	block(fx, acquire, album, PEER_KEY, AXIS_ACQUIRE_BLOCK_PERSON, 0);
 	block(fx, acquire, album, PEER_KEY, "failed", 3600);
@@ -2626,6 +2709,8 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/grab/switched-off-meanwhile", Fixture, NULL, test_switched_off_meanwhile);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/claim-waits", Fixture, NULL, test_claim_waits);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/sent-later", Fixture, NULL, test_sent_later);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/sent-once", Fixture, NULL, test_sent_once);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/folder-waits", Fixture, NULL, test_folder_waits);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/failure-asked", Fixture, NULL, test_failure_asked);
 	AXIS_TEST_ADD_DB_CASE("/music/blocklist/ends", Fixture, NULL, test_blocklist_ends);
 	AXIS_TEST_ADD_DB_CASE("/music/search/soulseek-only-client", Fixture, NULL, test_soulseek_only_client);

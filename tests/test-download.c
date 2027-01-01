@@ -32,7 +32,12 @@
 #include "axis-test-storage.h"
 #include "download/axis-download.h"
 #include "download/axis-download-bencode.h"
+#include "download/axis-download-deluge.h"
 #include "download/axis-download-private.h"
+#include "download/axis-download-qbittorrent.h"
+#include "download/axis-download-sabnzbd.h"
+#include "modules/books/axis-books-source-private.h"
+#include "youtube/axis-youtube.h"
 
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
 #define MAGNET_HASH "0123456789abcdef0123456789abcdef01234567"
@@ -2286,6 +2291,42 @@ peers_finished(
 	return ref;
 }
 
+/* What the record says of the folder. */
+static void
+assert_folder(
+	Fixture     *fx,
+	gint64       id,
+	const gchar *expected
+){
+	g_autofree gchar *now = q(fx, "SELECT coalesce(folder_removal, '-') || '|' || coalesce(folder_removal_text, '-')"
+		" FROM download WHERE id = %" G_GINT64_FORMAT, id);
+
+	if (strstr(now, expected) != now)
+		g_error("expected %s, got %s", expected, now);
+}
+
+static void
+read_only(
+	Fixture  *fx,
+	gboolean  on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, on ? "true" : "false", &error));
+	g_assert_no_error(error);
+}
+
+static guint
+retry_folders(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	guint deleted = 99;
+
+	g_assert_true(axis_downloads_retry_folders(fx->downloads, &deleted, &error));
+	g_assert_no_error(error);
+	return deleted;
+}
+
 /* The client deletes no files: Axis removes the download's folder, and that
  * alone, after the client let go of it; another kind's is its client's. */
 static void
@@ -2320,18 +2361,8 @@ test_track_folder_removed_by_axis(Fixture *fx, gconstpointer data)
 		gint64 id = 0;
 
 		ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
-		if (i == 1) {
-			/* Its client let go of it while nothing on disk may be changed:
-			 * said, with the folder there, and done when asked again. */
-			g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
-			g_assert_false(axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error));
-			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED);
-			g_clear_error(&error);
-			g_assert_cmpuint(p.lines->len, ==, 0);
-			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
-			assert_state(fx, id, "completed");
-			g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
-		}
+		if (i == 1)
+			g_ptr_array_set_size(p.lines, 0);
 		axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error);
 		if (i == 1)
 			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE);
@@ -2340,6 +2371,8 @@ test_track_folder_removed_by_axis(Fixture *fx, gconstpointer data)
 		g_clear_error(&error);
 		g_assert_null(left);
 		g_assert_true(seen_put);
+		assert_state(fx, id, i == 1 ? "gone" : "removed");
+		assert_folder(fx, id, "done|Axis deleted it.");
 		g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
 		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
 		g_assert_true(g_file_test(beside, G_FILE_TEST_IS_DIR));
@@ -2410,6 +2443,461 @@ test_track_folder_removed_by_axis(Fixture *fx, gconstpointer data)
 	axis_test_storage_dir_free(outside);
 }
 
+/* (Review of 285.)  The client let go of the download while nothing on disk may
+ * be changed: the folder is still to go, its record says so, polls change
+ * nothing of that, and it goes at a later try; by then a client is not asked. */
+static void
+test_track_folder_not_forgotten(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const ways[] = { "on its way", "completed", "not at its client", "asked again" };
+	gchar *outside = axis_test_storage_dir_new();
+	g_autofree gchar *beside = g_build_filename(fx->disk, "peers", "axis", "a-persons-own", NULL);
+	g_autoptr(GError) error = NULL;
+	guint i;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	axis_test_storage_mkdir(beside);
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, p.client_id, "/peers", fx->volume_id, "peers", &error));
+	for (i = 0; i < G_N_ELEMENTS(ways); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *batch = NULL;
+		gint64 id = 0;
+		guint asked;
+		guint k;
+
+		g_test_message("%s", ways[i]);
+		if (i == 0) {
+			g_assert_cmpint(peers_send(fx, FALSE, name, &id), ==, -1);
+			ref = q(fx, "SELECT client_ref FROM download WHERE id = %" G_GINT64_FORMAT, id);
+			folder = g_build_filename(fx->disk, "peers", "axis", ref, NULL);
+			axis_test_storage_mkdir(folder);
+			axis_test_write_named(folder, "01 - Made up.flac", "made up");
+		} else {
+			ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
+		}
+		batch = g_strdup_printf("/batch/%s", ref);
+		if (i == 2)
+			g_ptr_array_set_size(p.lines, 0);
+		read_only(fx, TRUE);
+		g_assert_false(axis_downloads_remove_full(fx->downloads, id, TRUE, NULL, &error));
+		g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED);
+		g_assert_nonnull(strstr(error->message, "its client let go of it"));
+		g_clear_error(&error);
+		g_assert_cmpuint(p.lines->len, ==, 0);
+		for (k = 0; k < 6; k++)
+			peers_poll(fx, p.client_id);
+		g_assert_cmpuint(retry_folders(fx), ==, 0);
+		assert_state(fx, id, i == 2 ? "gone" : "removed");
+		assert_folder(fx, id, "pending|Its client let go of it, but its folder there, /peers/axis/");
+		assert_q(fx, "1", "SELECT count(*) FROM download WHERE folder_removal_since IS NOT NULL");
+		g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+
+		read_only(fx, FALSE);
+		asked = axis_test_plex_count(p.server, batch);
+		g_assert_cmpuint(asked, >, 0);
+		if (i == 3) {
+			g_assert_true(axis_downloads_remove_full(fx->downloads, id, TRUE, NULL, &error));
+			g_assert_no_error(error);
+		} else {
+			g_assert_cmpuint(retry_folders(fx), ==, 1);
+		}
+		g_assert_cmpuint(axis_test_plex_count(p.server, batch), ==, asked);
+		assert_folder(fx, id, "done|Axis deleted it.");
+		assert_q(fx, "0", "SELECT count(*) FROM download WHERE folder_removal_since IS NOT NULL");
+		g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(beside, G_FILE_TEST_IS_DIR));
+		/* Nothing is left to do. */
+		g_assert_cmpuint(retry_folders(fx), ==, 0);
+		g_assert_false(axis_downloads_remove_full(fx->downloads, id, TRUE, NULL, &error));
+		g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+		g_clear_error(&error);
+	}
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
+/* A later try leaves the folder, and the record says why, when it has gone on
+ * for too long, when the folder is another's by now or in a library folder,
+ * and when its client is gone; and it touches no download of another kind, and
+ * none that is not recorded as waiting. */
+static void
+test_track_folder_left_in_the_end(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		const gchar *sql;
+		const gchar *says;	/* NULL: it is not looked at */
+		gboolean read_only;
+	} cases[] = {
+		{ "UPDATE download SET folder_removal_since = now() - interval '31 days'", "for 30 days and does not try again",
+		  TRUE },
+		{ "UPDATE download SET folder_removal_since = now() - interval '29 days'", NULL, TRUE },
+		{ "INSERT INTO library_root (name, volume_id, rel_path, media_type) SELECT 'Made up', id, 'peers', 'music'"
+		  " FROM volume", "library folder", FALSE },
+		{ "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name, state, sent_at)"
+		  " SELECT client_id, client_name, client_ref, protocol, source, release_name, 'queued', now() FROM download"
+		  " ORDER BY id DESC LIMIT 1", "a later download has the same folder", FALSE },
+		{ "UPDATE download SET folder_removal = NULL", NULL, FALSE },
+		{ "UPDATE download SET protocol = 'usenet'", NULL, FALSE },
+		{ "UPDATE download SET state = 'imported'", NULL, FALSE },
+		{ "UPDATE download SET client_id = NULL", "its client is no longer set up", FALSE },
+	};
+	gchar *outside = axis_test_storage_dir_new();
+	g_autoptr(GError) error = NULL;
+	guint i;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, p.client_id, "/peers", fx->volume_id, "peers", &error));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *says = NULL;
+		gint64 id = 0;
+
+		g_test_message("case %u", i);
+		ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
+		read_only(fx, TRUE);
+		g_assert_false(axis_downloads_remove(fx->downloads, id, TRUE, &error));
+		g_clear_error(&error);
+		axis_test_db_exec(fx->t->db, cases[i].sql);
+		read_only(fx, cases[i].read_only);
+		g_assert_cmpuint(retry_folders(fx), ==, 0);
+		says = q(fx, "SELECT coalesce(folder_removal, '-') || '|' || coalesce(folder_removal_text, '-') FROM download"
+			" WHERE id = %" G_GINT64_FORMAT, id);
+		g_test_message("  %s", says);
+		if (cases[i].says != NULL) {
+			g_assert_true(g_str_has_prefix(says, "left|"));
+			g_assert_nonnull(strstr(says, cases[i].says));
+			read_only(fx, FALSE);
+			g_assert_cmpuint(retry_folders(fx), ==, 0);
+		} else {
+			g_assert_false(g_str_has_prefix(says, "left|") || g_str_has_prefix(says, "done|"));
+		}
+		g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+		axis_test_db_exec(fx->t->db, "DELETE FROM library_root WHERE rel_path = 'peers'");
+		axis_test_db_exec(fx->t->db, "DELETE FROM download");
+		g_ptr_array_set_size(p.lines, 0);
+	}
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
+/* After an import: its caller is told what became of the folder, also when the
+ * client did not have the download. */
+static void
+test_track_folder_after_import(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		gboolean lacks;	/* the client does not have it */
+		gboolean root;	/* it is in a library folder */
+		gboolean waits;	/* first, nothing can be deleted */
+		gboolean no_folder;
+		AxisDownloadFolderEnd end;
+	} cases[] = {
+		{ FALSE, FALSE, FALSE, FALSE, AXIS_DOWNLOAD_FOLDER_DELETED },
+		{ TRUE, FALSE, FALSE, FALSE, AXIS_DOWNLOAD_FOLDER_DELETED },
+		{ FALSE, FALSE, TRUE, FALSE, AXIS_DOWNLOAD_FOLDER_DELETED },
+		{ FALSE, FALSE, FALSE, TRUE, AXIS_DOWNLOAD_FOLDER_ABSENT },
+		{ FALSE, TRUE, FALSE, FALSE, AXIS_DOWNLOAD_FOLDER_LEFT },
+		{ TRUE, TRUE, FALSE, FALSE, AXIS_DOWNLOAD_FOLDER_LEFT },
+	};
+	gchar *outside = axis_test_storage_dir_new();
+	g_autoptr(GError) error = NULL;
+	guint i;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	read_only(fx, FALSE);
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, p.client_id, "/peers", fx->volume_id, "peers", &error));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *left = NULL;
+		AxisDownloadFolderEnd end = AXIS_DOWNLOAD_FOLDER_NOT_AXIS;
+		gboolean lacks = cases[i].lacks || cases[i].waits;
+		gboolean ok;
+		gint64 id = 0;
+
+		g_test_message("case %u", i);
+		ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
+		axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'imported', finished_at = now()"
+			" WHERE state = 'completed'");
+		if (cases[i].lacks)
+			g_ptr_array_set_size(p.lines, 0);
+		if (cases[i].root)
+			axis_test_db_exec(fx->t->db, "INSERT INTO library_root (name, volume_id, rel_path, media_type) SELECT"
+				" 'Made up', id, 'peers', 'music' FROM volume");
+		if (cases[i].no_folder) {
+			g_autofree gchar *moved = g_strconcat(folder, "-moved", NULL);
+
+			g_assert_cmpint(rename(folder, moved), ==, 0);
+		}
+		if (cases[i].waits) {
+			read_only(fx, TRUE);
+			g_assert_false(axis_downloads_remove_imported_full(fx->downloads, id, FALSE, &left, &end, &error));
+			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED);
+			g_clear_error(&error);
+			g_assert_cmpint(end, ==, AXIS_DOWNLOAD_FOLDER_WAITS);
+			/* Its import tries again, and says it. */
+			assert_folder(fx, id, "-|-");
+			read_only(fx, FALSE);
+			g_assert_cmpuint(retry_folders(fx), ==, 0);
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+		}
+		ok = axis_downloads_remove_imported_full(fx->downloads, id, FALSE, &left, &end, &error);
+		g_assert_cmpint(ok, ==, !lacks);
+		if (lacks)
+			g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE);
+		g_clear_error(&error);
+		g_assert_cmpint(end, ==, cases[i].end);
+		g_assert_cmpint(left != NULL, ==, cases[i].root);
+		if (left != NULL)
+			g_assert_true(g_str_has_prefix(left, lacks ? "Its client no longer had it. Its files were left where they are: " :
+				"Removed from its client without its data. Its files were left where they are: "));
+		g_assert_cmpint(g_file_test(folder, G_FILE_TEST_EXISTS), ==, cases[i].root);
+		assert_state(fx, id, "imported");
+		assert_q(fx, "0", "SELECT count(*) FROM download WHERE folder_removal_since IS NOT NULL");
+		axis_test_db_exec(fx->t->db, "DELETE FROM library_root WHERE rel_path = 'peers'");
+		g_ptr_array_set_size(p.lines, 0);
+	}
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
+static const gchar *guard_name;
+
+static gchar *
+guard_folder_name(const AxisDownloadKindInfo *self, const gchar *client_ref)
+{
+	return g_strdup(guard_name != NULL ? guard_name : client_ref);
+}
+
+/* (Review of 285.)  What the removal must never reach. */
+static void
+test_track_folder_guards(Fixture *fx, gconstpointer data)
+{
+	static AxisDownloadKindInfo kind;
+	static const struct {
+		const gchar *name;	/* the kind's, NULL for the download's own */
+		const gchar *sql;	/* before */
+		gboolean own_link;	/* the folder itself is a link out */
+		gboolean category_link;	/* the category's folder is */
+	} cases[] = {
+		{ "..", NULL, FALSE, FALSE },
+		{ ".", NULL, FALSE, FALSE },
+		{ "", NULL, FALSE, FALSE },
+		{ "../../victim", NULL, FALSE, FALSE },
+		{ "victim/CD1", NULL, FALSE, FALSE },
+		{ "victim ", NULL, FALSE, FALSE },
+		{ "victim", "UPDATE download_client SET downloads_folder = NULL", FALSE, FALSE },
+		{ "victim", "UPDATE download_client SET downloads_folder = '/peers/../peers'", FALSE, FALSE },
+		{ "victim", "UPDATE download_client SET downloads_folder = '/elsewhere'", FALSE, FALSE },
+		{ NULL, NULL, TRUE, FALSE },
+		{ "victim", NULL, FALSE, TRUE },
+		{ "victim", "INSERT INTO library_root (name, volume_id, rel_path, media_type) SELECT 'Made up', id,"
+		  " 'peers/axis/victim', 'music' FROM volume", FALSE, FALSE },
+		{ "victim", "INSERT INTO library_root (name, volume_id, rel_path, media_type) SELECT 'Made up', id,"
+		  " 'peers/axis/victim/CD1', 'music' FROM volume", FALSE, FALSE },
+		{ "victim", "INSERT INTO library_root (name, volume_id, rel_path, media_type) SELECT 'Made up', id,"
+		  " 'peers', 'music' FROM volume", FALSE, FALSE },
+	};
+	gchar *outside = axis_test_storage_dir_new();
+	g_autofree gchar *axis = g_build_filename(fx->disk, "peers", "axis", NULL);
+	g_autofree gchar *aside = g_build_filename(fx->disk, "peers", "axis-aside", NULL);
+	g_autofree gchar *victim = g_build_filename(axis, "victim", "CD1", NULL);
+	g_autofree gchar *far = g_build_filename(outside, "victim", "CD1", NULL);
+	g_autofree gchar *top = g_build_filename(fx->disk, "victim", "CD1", NULL);
+	g_autoptr(GError) error = NULL;
+	guint i;
+	Peers p;
+
+	kind = peers_kind;
+	kind.folder_name = guard_folder_name;
+	kind.name = "testguard";
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &kind, &error));
+	peers_begin(fx, &p, 5000);
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'testguard' WHERE kind = 'testpeers'");
+	axis_test_storage_mkdir(victim);
+	axis_test_write_named(victim, "song", "made up");
+	axis_test_storage_mkdir(far);
+	axis_test_write_named(far, "song", "made up");
+	axis_test_storage_mkdir(top);
+	axis_test_write_named(top, "song", "made up");
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, p.client_id, "/peers", fx->volume_id, "peers", &error));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made.Up.Album.%u", i);
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *moved = NULL;
+		g_autofree gchar *ref = NULL;
+		g_autofree gchar *left = NULL;
+		const gchar *const files[] = { victim, far, top };
+		gint64 id = 0;
+		guint k;
+
+		g_test_message("case %u", i);
+		guard_name = cases[i].name;
+		ref = peers_finished(fx, &p, FALSE, name, outside, &id, &folder);
+		if (cases[i].sql != NULL)
+			axis_test_db_exec(fx->t->db, cases[i].sql);
+		if (cases[i].own_link) {
+			moved = g_strconcat(folder, "-moved", NULL);
+			g_assert_cmpint(rename(folder, moved), ==, 0);
+			g_assert_cmpint(symlink(outside, folder), ==, 0);
+		}
+		if (cases[i].category_link) {
+			g_assert_cmpint(rename(axis, aside), ==, 0);
+			g_assert_cmpint(symlink(outside, axis), ==, 0);
+		}
+		g_assert_true(axis_downloads_remove_full(fx->downloads, id, TRUE, &left, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(left);
+		g_test_message("  %s", left);
+		if (cases[i].category_link) {
+			g_assert_cmpint(unlink(axis), ==, 0);
+			g_assert_cmpint(rename(aside, axis), ==, 0);
+		}
+		for (k = 0; k < G_N_ELEMENTS(files); k++) {
+			g_autofree gchar *song = g_build_filename(files[k], "song", NULL);
+
+			g_assert_true(g_file_test(song, G_FILE_TEST_EXISTS));
+		}
+		axis_test_db_exec(fx->t->db, "DELETE FROM library_root WHERE rel_path LIKE 'peers%'");
+		axis_test_db_exec(fx->t->db, "UPDATE download_client SET downloads_folder = '/peers' WHERE kind = 'testguard'");
+	}
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
+/* (Review of 285.)  A record that was never sent has an identifier now.  Its
+ * removal, when the same release was sent again, reaches the later download. */
+static void
+test_track_same_reference(Fixture *fx, gconstpointer data)
+{
+	gchar *outside = axis_test_storage_dir_new();
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 first = 0;
+	gint64 second = 0;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, p.client_id, "/peers", fx->volume_id, "peers", &error));
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_RECORD);
+	peers_send(fx, FALSE, "Made.Up.Album", &first);
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_NONE);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 day'");
+	fx->downloads->started_us -= (gint64)86400 * G_USEC_PER_SEC;
+	peers_poll(fx, p.client_id);
+	assert_state(fx, first, "failed");
+	ref = peers_finished(fx, &p, FALSE, "Made.Up.Album", outside, &second, &folder);
+	g_assert_false(axis_downloads_remove_full(fx->downloads, first, TRUE, NULL, &error));
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(p.lines->len, ==, 1);
+	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	assert_state(fx, first, "failed");
+	assert_state(fx, second, "completed");
+	/* The later one itself goes, and then the first is no other's. */
+	g_assert_true(axis_downloads_remove_full(fx->downloads, second, TRUE, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(p.lines->len, ==, 0);
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_false(axis_downloads_remove_full(fx->downloads, first, TRUE, NULL, &error));
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE);
+	g_clear_error(&error);
+	assert_state(fx, first, "gone");
+	peers_end(fx, &p);
+	axis_test_storage_dir_free(outside);
+}
+
+static guint n_rest_asked;
+
+/* A test of a client that tries the two methods, and nothing else. */
+static gboolean
+rest_test(
+	const AxisDownloadKindInfo  *self,
+	AxisDownloadConn            *conn,
+	const gchar                 *category,
+	AxisDownloadTestResult      *result,
+	GError                     **error
+){
+	g_autoptr(GBytes) body = g_bytes_new_static("x", 1);
+	g_autoptr(GBytes) put = NULL;
+	g_autoptr(GBytes) gone = NULL;
+	g_autoptr(GError) refused = NULL;
+
+	n_rest_asked++;
+	g_assert_false(axis_download_conn_put(conn, "/batch/made-up", "text/plain", body, NULL, &put, &refused));
+	g_assert_error(refused, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+	g_clear_error(&refused);
+	g_assert_false(axis_download_conn_delete(conn, "/batch/made-up", NULL, &gone, &refused));
+	g_assert_error(refused, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+	result->version = g_strdup("1");
+	return TRUE;
+}
+
+/* Every kind of client there is, but a plugin's (/plugin-providers/download),
+ * asks for none of what slskd's kind needs, and sends no PUT and no DELETE. */
+static void
+test_kinds_ask_for_nothing_new(Fixture *fx, gconstpointer data)
+{
+	static AxisDownloadKindInfo direct;
+	static AxisDownloadKindInfo copies[3];
+	const AxisDownloadKindInfo *kinds[5];
+	g_autofree gchar *base = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisYoutube *youtube;
+	guint i;
+	Peers p;
+
+	peers_begin(fx, &p, 5000);
+	base = axis_test_plex_base(p.server);
+	youtube = axis_youtube_new(fx->t->pool, NULL, fx->t->storage, fx->downloads, fx->t->library, fx->disk, &error);
+	g_assert_no_error(error);
+	axis_books_source_kind_fill(&direct, NULL);
+	kinds[0] = axis_download_sabnzbd_kind();
+	kinds[1] = axis_download_deluge_kind();
+	kinds[2] = axis_download_qbittorrent_kind();
+	kinds[3] = axis_downloads_find_kind(fx->downloads, AXIS_YOUTUBE_KIND_NAME);
+	kinds[4] = &direct;
+	n_rest_asked = 0;
+	for (i = 0; i < G_N_ELEMENTS(kinds); i++) {
+		AxisDownloadTestResult result;
+		g_autofree gchar *name = NULL;
+		gint64 client;
+
+		g_assert_nonnull(kinds[i]);
+		g_test_message("%s", kinds[i]->name);
+		axis_test_download_assert_plain_kind(kinds[i]);
+		/* (A built-in kind has no address to send anything to.) */
+		g_assert_cmpint(kinds[i]->builtin, ==, i >= 3);
+		if (kinds[i]->builtin)
+			continue;
+		copies[i] = *kinds[i];
+		name = g_strdup_printf("try%u", i);
+		copies[i].name = g_intern_string(name);
+		copies[i].test = rest_test;
+		g_assert_true(axis_downloads_add_kind(fx->downloads, &copies[i], &error));
+		client = add_client(fx, copies[i].name, copies[i].name, base, PEERS_KEY);
+		memset(&result, 0, sizeof(result));
+		g_assert_true(axis_downloads_test_client(fx->downloads, client, &result, &error));
+		g_assert_no_error(error);
+		axis_download_test_result_clear(&result);
+	}
+	g_assert_cmpuint(n_rest_asked, ==, 3);
+	g_assert_cmpuint(axis_test_plex_count(p.server, "/batch/made-up"), ==, 0);
+	axis_youtube_free(youtube);
+	peers_end(fx, &p);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2454,6 +2942,12 @@ main(int argc, char **argv)
 	ADD("track/refs-given", test_track_refs_given);
 	ADD("track/fast-polls", test_track_fast_polls);
 	ADD("track/folder-removed-by-axis", test_track_folder_removed_by_axis);
+	ADD("track/folder-not-forgotten", test_track_folder_not_forgotten);
+	ADD("track/folder-left-in-the-end", test_track_folder_left_in_the_end);
+	ADD("track/folder-after-import", test_track_folder_after_import);
+	ADD("track/folder-guards", test_track_folder_guards);
+	ADD("track/same-reference", test_track_same_reference);
+	ADD("kinds-ask-for-nothing-new", test_kinds_ask_for_nothing_new);
 #undef ADD
 	return g_test_run();
 }

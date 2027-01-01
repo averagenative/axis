@@ -13,16 +13,20 @@
 --  - download_client.downloads_folder: the client's downloads folder, as the
 --    client itself sees it, for a kind that Axis cannot ask for it (slskd).
 --    NULL for every other kind, and for every client that exists now.
+--  - download.folder_removal_since: since when Axis tries to delete the folder
+--    of a download whose client deletes no files (the disk was away or
+--    read-only); NULL when it does not.
 --  - music_blocklist.expires_at: when an entry stops counting, NULL for never,
---    as every entry is now.  A person's own block has no end.
+--    as every entry is now.  A person's own block has no end.  Its index is for
+--    the hourly clean-up of history, which deletes old ended entries.
 --  - music_blocklist.key gains a form, 'soulseek:' and 64 hexadecimal digits:
 --    the SHA-256 of a peer's name and folder, so that no stranger's text is a
 --    key.
 --
--- Safe on a live database: the two new columns are NULL with no default, so
--- no row is rewritten.  Each check that changes is dropped and added again NOT
--- VALID, then validated: it allows everything that the old one did, so no row
--- can fail it.  The migration runs in one transaction, so download, import,
+-- Safe on a live database: the new columns are NULL with no default, so no row
+-- is rewritten, and the new index is empty.  Each check that changes is
+-- dropped and added again NOT VALID, then validated: it allows everything that
+-- the old one did, so no row can fail it.  The migration runs in one transaction, so download, import,
 -- music_grab, music_candidate, music_blocklist and download_client are each
 -- locked from their first change until the commit, for one read of each of
 -- the first five.
@@ -72,7 +76,10 @@ ALTER TABLE download_client
 		OR (char_length(downloads_folder) BETWEEN 2 AND 1024 AND downloads_folder ~ '^/' AND downloads_folder !~ '/$'
 			AND downloads_folder !~ '[\x01-\x1f\x7f]'));
 
+ALTER TABLE download ADD COLUMN folder_removal_since timestamptz;
+
 ALTER TABLE music_blocklist ADD COLUMN expires_at timestamptz;
+CREATE INDEX music_blocklist_ended ON music_blocklist (expires_at, id) WHERE expires_at IS NOT NULL;
 
 ALTER TABLE music_blocklist DROP CONSTRAINT music_blocklist_form;
 ALTER TABLE music_blocklist ADD CONSTRAINT music_blocklist_form CHECK (

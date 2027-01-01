@@ -40,6 +40,12 @@ G_BEGIN_DECLS
 const AxisDownloadKindInfo *
 axis_test_download_kind(AxisDownloadProtocol protocol);
 
+/* Asserts that @kind asks for none of the members that slskd's kind needs: no
+ * PUT or DELETE, no identifier of Axis's own, no wait, no quick polls and no
+ * folder that Axis removes. */
+void
+axis_test_download_assert_plain_kind(const AxisDownloadKindInfo *kind);
+
 typedef struct _AxisTestDownloadFake AxisTestDownloadFake;
 
 /**

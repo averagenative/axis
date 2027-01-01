@@ -286,7 +286,14 @@ remove_download(
 			text = g_steal_pointer(&left);
 		}
 	} else {
-		text = g_strdup_printf("The client could not remove it: %s", failure != NULL ? failure->message : "no reason");
+		/* Its client let go of it, and its folder, which is Axis's to remove,
+		 * waits for its disk: the download's record has that, and the words. */
+		if (info == NULL)
+			axis_downloads_get(self->downloads, download_id, &info, NULL);
+		text = info != NULL && info->protocol == AXIS_DOWNLOAD_SOULSEEK &&
+			g_strcmp0(info->folder_removal, "pending") == 0 && info->folder_removal_text != NULL ?
+			g_strdup(info->folder_removal_text) :
+			g_strdup_printf("The client could not remove it: %s", failure != NULL ? failure->message : "no reason");
 		if (report != NULL)
 			report->removal_failed++;
 		g_message("%s: download %" G_GINT64_FORMAT " could not be removed from its client: %s", self->info->module,
@@ -676,6 +683,10 @@ axis_acquire_adopt_sent(
 	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
 	g_autofree gchar *title = axis_acquire_int_text(title_id);
 	g_autofree gchar *created = axis_acquire_int_text(claimed_us);
+	/* The downloads layer records a name cleaned (two spaces in a row are
+	 * one), and a peer's folder, unlike an indexer's release, comes as it is. */
+	g_autofree gchar *clean = self->info->sends_later != NULL ?
+		axis_download_text_clean(release_name, AXIS_DOWNLOAD_NAME_MAX_CHARS) : NULL;
 	/* An owner whose claims are sent later looks here before each is sent,
 	 * and the download of an earlier grab of the same release is not this
 	 * one's. */
@@ -692,7 +703,7 @@ axis_acquire_adopt_sent(
 
 	*download_id = 0;
 	params[0] = title;
-	params[1] = release_name;
+	params[1] = clean != NULL ? clean : release_name;
 	params[2] = created;
 	if (!axis_db_conn_exec(conn, download_sql, 3, params, &download, error))
 		return FALSE;
