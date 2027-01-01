@@ -9,6 +9,7 @@
  */
 
 #include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-soulseek.h"
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-fix-private.h"
 #include "modules/music/axis-music-move.h"
@@ -117,6 +118,21 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_RENAME_ALBUMS, AXIS_SETTING_BOOLEAN, "Rename albums",
 	  "Whether Axis may rename the files and folders of albums that are already in a Music folder, through a plan that a "
 	  "person reviewed and confirmed.", AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK, AXIS_SETTING_BOOLEAN, "Search Soulseek",
+	  "Whether Search now and Search by hand may ask Soulseek for an album, through the slskd that you run.",
+	  AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_SCHEDULE, AXIS_SETTING_BOOLEAN, "Search Soulseek on the schedule",
+	  "Whether Axis may also ask Soulseek by itself for albums that it still looks for.", AXIS_SETTING_OWN_PAGE,
+	  "false", 0, 0, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_HOUR, AXIS_SETTING_INTEGER, "Soulseek searches in an hour",
+	  "The most searches of Soulseek in any 60 minutes. The schedule uses at most half of them.",
+	  AXIS_SETTING_OWN_PAGE, "10", 1, 20, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_DAY, AXIS_SETTING_INTEGER, "Soulseek searches in a day",
+	  "The most searches of Soulseek in a day (UTC). The schedule uses at most half of them.",
+	  AXIS_SETTING_OWN_PAGE, "100", 1, 200, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_SOULSEEK_FETCHES, AXIS_SETTING_INTEGER, "Soulseek folders in a day",
+	  "The most folders that Axis asks people on Soulseek for in a day (UTC). The schedule uses at most half of them.",
+	  AXIS_SETTING_OWN_PAGE, "10", 1, 20, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (2,880, one every 1.25 seconds), so that your searches and the recognition of your music go on while "
@@ -505,6 +521,8 @@ axis_music_new(
 	self->meta = axis_meta_ref(meta);
 	self->storage = axis_storage_ref(storage);
 	self->cancel = g_cancellable_new();
+	self->downloads = downloads != NULL ? axis_downloads_ref(downloads) : NULL;
+	self->soulseek = axis_music_soulseek_memory_new();
 	g_mutex_init(&self->lock);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
 	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
@@ -550,6 +568,9 @@ axis_music_unref(AxisMusic *self)
 		axis_settings_unref(self->settings);
 	g_object_unref(self->cancel);
 	g_hash_table_unref(self->failures);
+	if (self->downloads != NULL)
+		axis_downloads_unref(self->downloads);
+	g_free(self->soulseek);
 	g_mutex_clear(&self->lock);
 	g_free(self);
 }
@@ -978,6 +999,30 @@ tags_release_handler(
 	return axis_music_fix_release(user_data, context, error);
 }
 
+/* (Stage 8.)  Everything that is asked of Soulseek. */
+static gboolean
+soulseek_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	JsonObject *payload = axis_job_context_get_payload(context);
+
+	return axis_music_soulseek_run(user_data,
+		payload != NULL && json_object_get_int_member_with_default(payload, "turn", 0) == 1 ? 1 : 0,
+		axis_job_context_get_cancellable(context), error);
+}
+
+static gboolean
+soulseek_sweep_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	(void)context;
+	return axis_music_soulseek_sweep(user_data, error);
+}
+
 /* None adds an album by itself, except recognition, which adds an album
  * it found on disk with its switch off, the import folder, which adds one
  * put into it when its page says so, also with its switch off, and the
@@ -1025,6 +1070,12 @@ static const AxisJobHandlerInfo handlers[] = {
 	/* It writes no file of a person's.  Whatever the switch of Fix tags says. */
 	{ AXIS_MUSIC_FIX_RELEASE_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 1, tags_release_handler,
 	  "Letting go of the originals that Fix tags kept", AXIS_JOB_CLASS_UPKEEP },
+	/* Alone on its queue: everything that reaches Soulseek is one at a time.
+	 * It asks for nothing that no one switched on. */
+	{ AXIS_MUSIC_SOULSEEK_KIND, AXIS_MUSIC_SOULSEEK_QUEUE, AXIS_MUSIC_SOULSEEK_ATTEMPTS, soulseek_handler,
+	  "Searching Soulseek for albums", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_MUSIC_SOULSEEK_SWEEP_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, soulseek_sweep_handler,
+	  "Checking that Soulseek's searches go on", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -1036,6 +1087,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	  AXIS_MUSIC_REFRESH_FOLLOWS_INTERVAL_S },
 	{ AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE, AXIS_MUSIC_IMPORT_FOLDER_KIND, NULL, AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S },
 	{ AXIS_MUSIC_FIX_RELEASE_SCHEDULE, AXIS_MUSIC_FIX_RELEASE_KIND, NULL, AXIS_MUSIC_FIX_RELEASE_INTERVAL_S },
+	{ AXIS_MUSIC_SOULSEEK_SWEEP_SCHEDULE, AXIS_MUSIC_SOULSEEK_SWEEP_KIND, NULL, AXIS_MUSIC_SOULSEEK_SWEEP_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 

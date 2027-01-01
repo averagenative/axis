@@ -30,6 +30,10 @@ struct _AxisMusic
 	AxisStorage  *storage;
 	/* The searches (stage 1b): %NULL without indexers or download clients. */
 	AxisAcquire  *acquire;
+	/* (Stage 8.)  The download clients, for slskd (%NULL without), and what
+	 * axis-music-soulseek.c remembers. */
+	AxisDownloads *downloads;	/* owned reference, nullable */
+	struct _AxisMusicSoulseekMemory *soulseek;
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 	/* What the pages ask MusicBrainz is cancelled by this, before
@@ -284,6 +288,10 @@ axis_music_store_enqueue_search(
 	gboolean     *created,
 	GError      **error
 );
+
+/* axis-music-soulseek.c's memory: g_free(). */
+struct _AxisMusicSoulseekMemory *
+axis_music_soulseek_memory_new(void);
 
 /* The follow-up's part (axis-music-import.c): an import for each completed
  * download, another look at those that wait, and a grab whose download is

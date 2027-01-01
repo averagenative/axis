@@ -103,6 +103,8 @@ axis_acquire_candidate_from_row(
  *   built-in client fetches; no configured client, and never counted as one
  * @soulseek: as @usenet, for an owner that takes Soulseek's releases
  *   (takes_soulseek); %FALSE for every other, whatever clients there are
+ * @judged_source: the module has a source that is asked once the indexers'
+ *   releases are judged (AxisAcquireOwnSources.search_judged), and it is on
  *
  * What a release of each protocol can be sent to now.
  */
@@ -112,6 +114,7 @@ typedef struct
 	gboolean torrent;
 	gboolean direct;
 	gboolean soulseek;
+	gboolean judged_source;
 } AxisAcquireClients;
 
 gboolean

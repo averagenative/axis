@@ -42,6 +42,7 @@
 
 #include "modules/music/axis-music-private.h"
 #include "modules/music/axis-music-format.h"
+#include "modules/music/axis-music-soulseek.h"
 #include "modules/music/axis-music-words.h"
 
 #include <string.h>
@@ -94,6 +95,9 @@ typedef struct
 	/* What its releases are matched against (prepare()). */
 	GPtrArray        *titles;	/* utf8: its title, and its releases' */
 	GPtrArray        *others;	/* OtherAlbum */
+	/* (Stage 8.)  Soulseek is asked first: until then nothing is taken that is
+	 * not of a preferred format; 0 no. */
+	gint64            hold_until_us;
 	gint64            length_ms;	/* the counted release's, 0 when not known */
 	gint              discs;
 } Album;
@@ -119,6 +123,7 @@ typedef struct
 	AxisMusicCategory  category;
 	AxisMusicFormat    format;
 	guint              marks;	/* the marks of a kind, without those that are the title's */
+	gboolean           preferred;	/* of a format the profile prefers (own_decide()) */
 } Read;
 
 static void
@@ -716,8 +721,9 @@ own_decide(
 	const AxisAcquireOwnContext *context
 ){
 	const Album *album = want->data;
-	const Read *read = c->data;
+	Read *read = c->data;
 	const AxisIndexerRelease *release = c->release;
+	AxisMusicJudged judged;
 	AxisQualityVerdict *v = axis_quality_verdict_new();
 	const AxisReleaseMusic *name = read != NULL && read->name != NULL && read->name->refused == NULL ? read->name :
 		NULL;
@@ -790,12 +796,21 @@ own_decide(
 	judge.discs = album->discs;
 	judge.wait_since_us = album->wait_since_us;
 	judge.now_us = context->now_us;
-	axis_music_judge(&judge, v, NULL);
+	memset(&judged, 0, sizeof(judged));
+	axis_music_judge(&judge, v, &judged);
+	if (read != NULL)
+		read->preferred = judged.preferred;
 	if (release->protocol == AXIS_DOWNLOAD_USENET && context->retention_days > 0 && age > context->retention_days) {
 		g_autofree gchar *text = g_strdup_printf("it was posted %d days ago, beyond the %d days the Usenet provider "
 			"keeps", age, context->retention_days);
 
 		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, "retention", text);
+	}
+	/* One that would be taken, while Soulseek is asked for better. */
+	if (v->accepted && !judged.preferred && album->hold_until_us > context->now_us) {
+		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, AXIS_ACQUIRE_REASON_SOURCE_WAITS,
+			"accepted once Soulseek was asked for a preferred format, within an hour");
+		v->wait_until_us = album->hold_until_us;
 	}
 
 	/* The ranking: the format's place and every disc named (the judge's),
@@ -1062,6 +1077,74 @@ hand_preview(
 	return TRUE;
 }
 
+/* ── Soulseek (stage 8, axis-music-soulseek.h) ──────────────────── */
+
+static gboolean
+soulseek_usable(
+	gpointer    data,
+	gboolean   *usable,
+	GError    **error
+){
+	return axis_music_soulseek_usable(data, usable, error);
+}
+
+/* The album's search, once the indexers' releases are judged: Soulseek is
+ * asked when none of them is of a preferred format.  It answers later. */
+static gboolean
+soulseek_search(
+	gpointer                      data,
+	AxisAcquireWant              *want,
+	const AxisAcquireSourceAsk   *ask,
+	GCancellable                 *cancellable,
+	AxisIndexerSearchResult     **result_out,
+	GError                      **error
+){
+	g_autoptr(AxisIndexerSearchResult) result = g_new0(AxisIndexerSearchResult, 1);
+	AxisIndexerSearchPart *part = g_new0(AxisIndexerSearchPart, 1);
+	AxisMusicSoulseekAsked asked;
+	Album *album = want->data;
+	gboolean have = FALSE;
+	guint i;
+
+	(void)cancellable;
+	result->releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_release_free);
+	result->parts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_search_part_free);
+	result->n_indexers = -1;
+	g_ptr_array_add(result->parts, part);
+	part->name = g_strdup("Soulseek");
+	part->kind = g_strdup("soulseek");
+	part->mode = AXIS_INDEXER_BY_TEXT;
+	for (i = 0; i < ask->takeable->len; i++) {
+		const AxisAcquireConsidered *c = g_ptr_array_index(ask->takeable, i);
+		const Read *read = c->data;
+
+		have = have || (read != NULL && read->preferred);
+	}
+	if (!axis_music_soulseek_ask(data, album->album_id, album->various ? NULL : album->artist, album->title, ask->cause,
+	        ask->user, have, &asked, error))
+		return FALSE;
+	album->hold_until_us = asked.hold_until_us;
+	part->later = asked.later;
+	part->not_asked = g_steal_pointer(&asked.not_asked);
+	if (!part->later && part->not_asked == NULL) {
+		if (asked.kept)
+			part->asked = part->kept = TRUE;
+		else
+			part->not_asked = g_strdup("it is asked only by a search of the schedule or of a person");
+	}
+	axis_music_soulseek_asked_clear(&asked);
+	*result_out = g_steal_pointer(&result);
+	return TRUE;
+}
+
+static const AxisAcquireOwnSources own_sources = {
+	soulseek_usable,
+	NULL,	/* search: it is asked after the indexers' releases were judged */
+	NULL,	/* reference and live: slskd, a configured client, fetches */
+	NULL,
+	soulseek_search
+};
+
 static const AxisAcquireOwnerInfo acquire_info = {
 	AXIS_MUSIC_MODULE_ID,
 	"album",
@@ -1100,7 +1183,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,	/* standing: an album's own open grab stands in the way */
 	NULL,	/* search_kept_sql: an album's page reads its latest searches */
 	&own_judge,
-	NULL,	/* sources: none of its own (Soulseek is stage 8) */
+	&own_sources,	/* Soulseek, asked when the indexers have nothing preferred */
 	TRUE,	/* takes_soulseek */
 	TRUE,	/* blocks_end: music_blocklist.expires_at */
 	/* (A Soulseek folder's turn, and whose fault a failure is, come with the
@@ -1257,7 +1340,7 @@ axis_music_run_search(
 	    !axis_db_pool_exec(self->pool, "UPDATE music_album a SET next_search_at = least(a.next_search_at,"
 	        " greatest(a.waiting_since + p.wait_days * interval '1 day', now() + interval '1 hour'))"
 	        " FROM music_profile p WHERE p.id = a.profile_id AND a.id = $1::bigint AND a.waiting_since IS NOT NULL"
-	        " AND p.wait_days > 0", 1, params, NULL, error))
+	        " AND p.wait_days > 0 AND a.waiting_since + p.wait_days * interval '1 day' > now()", 1, params, NULL, error))
 		return FALSE;
 	/* A person's look counts for nothing; every other search does. */
 	if (g_strcmp0(cause, "list") != 0 && !count_search(self, album_id, g_strcmp0(cause, "arrived") == 0, &report,
