@@ -4020,7 +4020,7 @@
             }
           },
           "400" : {
-            "description" : "`invalid`: A season that the series does not have in Axis's numbering of it. `invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
+            "description" : "`invalid`: A season that the series does not have in the numbering it follows in Axis, also after Axis read its seasons again. `invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4100,7 +4100,7 @@
             }
           },
           "429" : {
-            "description" : "`daily-limit`: The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "description" : "`daily-limit`: The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. wait is null, and there is no Retry-After, when waiting does not help: the setting is 0, or the call alone asks for more than it allows. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4120,7 +4120,7 @@
             }
           },
           "503" : {
-            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full. `busy`: The details provider, or TheTVDB for a series that follows its numbering, did not answer. Nothing was added: call again after wait seconds.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4218,7 +4218,7 @@
             }
           },
           "400" : {
-            "description" : "`invalid`: A season that the series does not have in Axis's numbering of it. `invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
+            "description" : "`invalid`: A season that the series does not have in the numbering it follows in Axis, also after Axis read its seasons again. `invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4298,7 +4298,7 @@
             }
           },
           "429" : {
-            "description" : "`daily-limit`: The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "description" : "`daily-limit`: The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. wait is null, and there is no Retry-After, when waiting does not help: the setting is 0, or the call alone asks for more than it allows. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4318,7 +4318,7 @@
             }
           },
           "503" : {
-            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full. `busy`: The details provider, or TheTVDB for a series that follows its numbering, did not answer. Nothing was added: call again after wait seconds.",
             "content" : {
               "application/json" : {
                 "schema" : {

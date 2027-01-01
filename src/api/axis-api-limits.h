@@ -9,7 +9,9 @@
  * call's own row before the engine is called, with the token's row locked:
  * calls at once cannot pass a ceiling together, and one that the daemon did
  * not outlive is counted.  The row is corrected to what was added when the
- * call ends.
+ * call ends.  How many seasons a new series has, with none named, is known
+ * once its numbering was read: the searches are counted then, before the
+ * series is kept.
  */
 
 #ifndef AXIS_API_LIMITS_H
@@ -44,8 +46,8 @@ typedef enum
  * @most: that ceiling
  * @never: the call asks for more than the ceiling itself, so that waiting
  *   does not help
- * @wait_s: how long until enough of what is counted is 24 hours old (a day
- *   when @never)
+ * @wait_s: how long until enough of what is counted is 24 hours old (0 when
+ *   @never)
  */
 typedef struct
 {

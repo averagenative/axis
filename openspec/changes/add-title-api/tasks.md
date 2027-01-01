@@ -25,4 +25,5 @@
 - [x] 4.2 The ceilings (`src/api/axis-api-limits.c`): counted from `api_token_use`, taken before the engine is called and corrected after it; the settings `api.adds_a_day` and `api.searches_a_day` in the module "API".
 - [x] 4.3 `add-automation-api` says the same of these two operations, their scope and the ceilings.
 - [x] 4.4 The known limits in `openspec/project.md`.
+- [x] 4.6 After the second review: the searches counted in the numbering the series follows; a season new at the provider taken at once; 503 while TheTVDB does not answer; a season of an earlier numbering refused; no `wait` where waiting does not help; the record of a token's calls pruned by the clean-up of history; tests that fail without the ceiling's row lock.
 - [ ] 4.5 The owner confirms the two defaults (100 and 400).

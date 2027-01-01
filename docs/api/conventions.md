@@ -65,9 +65,11 @@ A token also has two ceilings for any 24 hours: 100 titles added and 400
 searches started. Both are settings, on **System**, **Settings**, in the card
 **API settings**, and 0 allows none. A call that would pass one adds nothing
 and is refused with 429 `daily-limit`; its message names the setting, and
-`wait` says when there is room. Axis counts from its database, so a restart
-doesn't reset a ceiling. A call that adds nothing, such as a repeat, isn't
-counted or refused.
+`wait` says when there is room. When waiting doesn't help, because the setting
+is 0 or the call alone asks for more than it allows, the answer is the same
+429 with `wait` `null` and no `Retry-After`. Axis counts from its database, so
+a restart doesn't reset a ceiling. A call that adds nothing, such as a repeat,
+isn't counted or refused.
 
 The API refuses every request a browser sends: one with a `Cookie`, an
 `Origin` or a `Sec-Fetch-Site` header is answered 403 `browser`. No answer
@@ -147,8 +149,8 @@ Each operation's page lists its errors. These can come from any operation:
 | 429 | `throttled` | Too many wrong tokens from this address |
 | 429 | `token-limit` | The token's budget for a minute is spent |
 | 429 | `act-limit` | The token's budget of acting calls for a minute is spent |
-| 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie` and `add_series`) |
-| 503 | `busy` | Axis does not hold its database, or the API's queue is full |
+| 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie` and `add_series`); `wait` is `null` when waiting doesn't help |
+| 503 | `busy` | Axis does not hold its database, or the API's queue is full; for `add_movie` and `add_series` also a provider that did not answer |
 | 500 | `internal` | A fault of Axis; its log has it |
 
 ## Acting calls

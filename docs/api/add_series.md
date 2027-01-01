@@ -72,7 +72,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `invalid` | A season that the series does not have in Axis's numbering of it. |
+| 400 | `invalid` | A season that the series does not have in the numbering it follows in Axis, also after Axis read its seasons again. |
 | 400 | `invalid` | A value of the wrong type, out of its bounds, missing, or given twice. |
 | 400 | `token-in-address` | The request's address holds an API token. That token is revoked. |
 | 400 | `unknown-member` | A parameter or member this operation does not define. |
@@ -91,11 +91,12 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 409 | `refused` | The Movies or TV module refused to add it; Axis's log says why. |
 | 413 | `too-large` | The body is over 16 KiB. |
 | 415 | `content-type` | The body is not application/json. |
-| 429 | `daily-limit` | The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. |
+| 429 | `daily-limit` | The token added as many titles, or started as many searches, as the settings under API allow in 24 hours. The message names the setting, and wait says when there is room. wait is null, and there is no Retry-After, when waiting does not help: the setting is 0, or the call alone asks for more than it allows. |
 | 429 | `throttled` | Too many wrong tokens from this address. |
 | 429 | `token-limit` | The token's budget for a minute is spent. |
 | 500 | `internal` | A fault of Axis; the log has it. |
 | 503 | `busy` | The daemon does not hold its database, or the API's queue is full. |
+| 503 | `busy` | The details provider, or TheTVDB for a series that follows its numbering, did not answer. Nothing was added: call again after wait seconds. |
 
 ## Next
 

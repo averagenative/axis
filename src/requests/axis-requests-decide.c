@@ -553,8 +553,8 @@ title_closed(
 }
 
 /* What the module said of a title it did not add: a season that the series
- * does not have and the database's failure fail the call, and anything else
- * is the title's problem. */
+ * does not have, a provider that did not answer and the database's failure
+ * fail the call, and anything else is the title's problem. */
 static gboolean
 module_refused(
 	AxisRequestPlaced  *placed,
@@ -564,6 +564,11 @@ module_refused(
 	if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_SEASON)) {
 		g_error_free(local);
 		return refuse(error, AXIS_REQUESTS_ERROR_NO_SEASON, "the series has no such season");
+	}
+	if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_ORDER_NOW)) {
+		refuse(error, AXIS_REQUESTS_ERROR_LATER, local->message);
+		g_error_free(local);
+		return FALSE;
 	}
 	if (is_database_error(local)) {
 		g_propagate_error(error, local);
@@ -575,21 +580,21 @@ module_refused(
 }
 
 /* The series of @decided, whose row is @placed's managed_id (0: it has none
- * yet): added with its seasons, or its seasons taken.  One transaction either
- * way, so that a series is never left with some of them. */
+ * yet): added with its seasons, or its seasons taken; %FALSE with the
+ * module's error.  One transaction either way, so that a series is never left
+ * with some of them. */
 static gboolean
-place_decided_series(
+take_decided(
 	AxisRequests              *self,
 	const AxisRequestDecided  *decided,
 	gint64                     root_id,
 	gint64                     profile_id,
+	AxisTvTake                *take,
 	AxisRequestPlaced         *placed,
 	GError                   **error
 ){
-	AxisTvTake take = { decided->seasons, placed->seasons, 0 };
-	GError *local = NULL;
-
 	if (placed->managed_id == 0) {
+		g_autoptr(GError) local = NULL;
 		AxisTvSpec spec;
 
 		memset(&spec, 0, sizeof(spec));
@@ -598,64 +603,102 @@ place_decided_series(
 		spec.profile_id = profile_id;
 		spec.monitor = AXIS_TV_MONITOR_NONE;
 		spec.user = decided->user;
-		spec.take = &take;
+		spec.take = take;
 		if (axis_tv_add(self->tv, &spec, &placed->managed_id, &local)) {
 			placed->added = TRUE;
-			placed->searches = take.searches;
 			return TRUE;
 		}
 		placed->managed_id = 0;
-		if (!g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_EXISTS))
-			return module_refused(placed, local, error);
+		if (!g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_EXISTS)) {
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
 		/* Added by someone else in this moment: that one is it. */
-		g_clear_error(&local);
 		if (!find_managed(self, AXIS_REQUEST_SERIES, decided->title_id, &placed->managed_id, error))
 			return FALSE;
 		if (placed->managed_id == 0) {
-			placed->problem = g_strdup("The series could not be added.");
-			return TRUE;
+			g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_FAILED, "The series could not be added.");
+			return FALSE;
 		}
 	}
 	/* No season named for a series Axis has: nothing is asked of it. */
-	if (decided->seasons == NULL)
-		return TRUE;
-	if (!axis_tv_take_seasons(self->tv, placed->managed_id, &take, decided->user, &local))
-		return module_refused(placed, local, error);
-	placed->searches = take.searches;
-	return TRUE;
+	return decided->seasons == NULL || axis_tv_take_seasons(self->tv, placed->managed_id, take, decided->user, error);
 }
 
-/* What placing @decided would add and search for now. */
+/* How often the caller is asked whether more seasons may be taken. */
+#define ADMIT_TRIES 3
+
+/* @decided's series placed with at most @admitted seasons taken.  Would more
+ * be, nothing is, and the caller is asked about the number that the module
+ * found, before it is tried again. */
+static gboolean
+place_decided_series(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	gint64                     root_id,
+	gint64                     profile_id,
+	guint                      admitted,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+){
+	AxisTvTake take = { decided->seasons, admitted, 0, placed->seasons, 0 };
+	guint i;
+
+	for (i = 0; ; i++) {
+		GError *local = NULL;
+
+		if (take_decided(self, decided, root_id, profile_id, &take, placed, &local)) {
+			placed->searches = take.searches;
+			return TRUE;
+		}
+		if (i >= ADMIT_TRIES || !g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_ADMITTED))
+			return module_refused(placed, local, error);
+		g_error_free(local);
+		if (decided->admit != NULL && !decided->admit(placed->managed_id == 0 ? 1 : 0, take.needed, decided->admit_data))
+			return refuse(error, AXIS_REQUESTS_ERROR_NOT_ADMITTED, "no more may be added now");
+		take.admitted = take.needed;
+	}
+}
+
+/* What placing @decided would add and search for now, as far as it is known
+ * before the series is read: with no season named for a new one, how many it
+ * has is place_decided_series()'s to find, and @searches is 0.  @placed has
+ * a problem when the module refused. */
 static gboolean
 decided_need(
 	AxisRequests              *self,
 	const AxisRequestDecided  *decided,
-	gint64                     managed_id,
+	AxisRequestPlaced         *placed,
 	guint                     *titles,
 	guint                     *searches,
 	GError                   **error
 ){
-	AxisTvTake take = { decided->seasons, NULL, 0 };
+	AxisTvTake take = { decided->seasons, 0, 0, NULL, 0 };
 	GError *local = NULL;
 
-	*titles = managed_id == 0 ? 1 : 0;
+	*titles = placed->managed_id == 0 ? 1 : 0;
 	*searches = 0;
 	if (decided->kind == AXIS_REQUEST_MOVIE) {
 		*searches = *titles;
 		return TRUE;
 	}
-	if (managed_id == 0) {
-		*searches = decided->seasons != NULL ? decided->seasons->len : decided->n_seasons;
+	if (decided->seasons == NULL)
+		return TRUE;
+	if (placed->managed_id == 0) {
+		*searches = decided->seasons->len;
 		return TRUE;
 	}
-	if (decided->seasons == NULL || axis_tv_count_take(self->tv, managed_id, &take, searches, &local))
+	if (axis_tv_count_take(self->tv, placed->managed_id, &take, searches, &local))
 		return TRUE;
+	/* The provider may have a season that the series does not yet: read
+	 * once, now, and not at the series' next refresh. */
 	if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_SEASON)) {
-		g_error_free(local);
-		return refuse(error, AXIS_REQUESTS_ERROR_NO_SEASON, "the series has no such season");
+		g_clear_error(&local);
+		if (axis_tv_catch_up(self->tv, placed->managed_id, decided->seasons, &local) &&
+		    axis_tv_count_take(self->tv, placed->managed_id, &take, searches, &local))
+			return TRUE;
 	}
-	g_propagate_error(error, local);
-	return FALSE;
+	return module_refused(placed, local, error);
 }
 
 /* With the placing's lock of the title held. */
@@ -687,13 +730,15 @@ place_decided(
 				"set a library folder and a quality profile for requested movies" :
 				"set a library folder and a quality profile for requested series");
 	}
-	if (!decided_need(self, decided, placed->managed_id, &titles, &searches, error))
+	if (!decided_need(self, decided, placed, &titles, &searches, error))
 		return FALSE;
+	if (placed->problem != NULL)
+		return TRUE;
 	if ((titles > 0 || searches > 0) && decided->admit != NULL &&
 	    !decided->admit(titles, searches, decided->admit_data))
 		return refuse(error, AXIS_REQUESTS_ERROR_NOT_ADMITTED, "no more may be added now");
 	if (decided->kind == AXIS_REQUEST_SERIES)
-		return place_decided_series(self, decided, root_id, profile_id, placed, error);
+		return place_decided_series(self, decided, root_id, profile_id, searches, placed, error);
 	if (placed->managed_id != 0)
 		return TRUE;
 	if (!place_movie(self, decided->title_id, root_id, profile_id, decided->user, &placed->managed_id, &placed->added,

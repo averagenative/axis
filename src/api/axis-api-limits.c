@@ -53,7 +53,8 @@ ceiling(
 }
 
 /* Whether @need more fits under @most, of which @used are used; @wait_s:
- * until the newest counted row that must be 24 hours old for it is. */
+ * until the newest counted row that must be 24 hours old for it is.  More
+ * than @most itself never fits, and no wait is given for it. */
 static gboolean
 fits(
 	AxisApiRoom  *room,
@@ -68,7 +69,7 @@ fits(
 	room->limit = limit;
 	room->most = most;
 	room->never = need > most;
-	room->wait_s = room->never ? DAY_S : CLAMP(wait_s, 1, DAY_S);
+	room->wait_s = room->never ? 0 : CLAMP(wait_s, 1, DAY_S);
 	return FALSE;
 }
 

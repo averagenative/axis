@@ -18,6 +18,9 @@
 --                     api.searches_a_day) are their sums for a token, by
 --                     api_token_use_token_started_idx.  0 for every row that
 --                     exists and for every operation that adds nothing.
+--                     api_token_use_started_idx: the clean-up of history
+--                     finds the calls of more than 90 days ago by it, also
+--                     those of a token that was revoked or calls no more.
 --
 --   series_season     asked_at: when add_series first named the season of this
 --                     series (NULL: never).  A later call that names it again
@@ -27,8 +30,8 @@
 -- Safe on a live database.  The constraint is checked again on every row of
 -- api_token, a table of at most a few dozen rows.  The new columns are
 -- nullable or have a constant default, so no table is rewritten; the new
--- constraint of api_token_use reads that table once (an installation has at
--- most 90 days of its tokens' acting calls).  Each ACCESS EXCLUSIVE lock is
+-- constraint of api_token_use and its new index each read that table once (it
+-- holds the acting calls of an installation's tokens, mostly of 90 days).  Each ACCESS EXCLUSIVE lock is
 -- held for milliseconds.
 
 ALTER TABLE api_token DROP CONSTRAINT api_token_scopes_known;
@@ -40,5 +43,7 @@ ALTER TABLE api_token_use
 	ADD COLUMN titles_added integer NOT NULL DEFAULT 0,
 	ADD COLUMN searches     integer NOT NULL DEFAULT 0,
 	ADD CONSTRAINT api_token_use_counts CHECK (titles_added >= 0 AND searches >= 0);
+
+CREATE INDEX api_token_use_started_idx ON api_token_use (started_at, id);
 
 ALTER TABLE series_season ADD COLUMN asked_at timestamptz;

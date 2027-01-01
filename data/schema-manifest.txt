@@ -4808,6 +4808,7 @@ function	stamp_wanted_at()	returns=trigger	language=plpgsql	volatility=volatile	
 index	analysis_snapshot.analysis_snapshot_taken_idx	unique=no	definition=USING btree (taken_at DESC)	valid=yes
 index	api_token.api_token_active_name_idx	unique=yes	definition=USING btree (name) WHERE (revoked_at IS NULL)	valid=yes
 index	api_token.api_token_made_by_idx	unique=no	definition=USING btree (made_by) WHERE (revoked_at IS NULL)	valid=yes
+index	api_token_use.api_token_use_started_idx	unique=no	definition=USING btree (started_at, id)	valid=yes
 index	api_token_use.api_token_use_token_started_idx	unique=no	definition=USING btree (token_id, started_at)	valid=yes
 index	app_user.app_user_one_setup_admin_idx	unique=yes	definition=USING btree (setup_admin) WHERE setup_admin	valid=yes
 index	arr_brought.arr_brought_movie	unique=no	definition=USING btree (movie_id) WHERE (movie_id IS NOT NULL)	valid=yes

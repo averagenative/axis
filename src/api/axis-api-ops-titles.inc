@@ -63,7 +63,8 @@ static const AxisApiParam add_series_params[] = {
 };
 
 static const AxisApiErrorUse add_title_errors[] = {
-	{ 400, "invalid", "A season that the series does not have in Axis's numbering of it." },
+	{ 400, "invalid", "A season that the series does not have in the numbering it follows in Axis, also after Axis "
+		"read its seasons again." },
 	{ 404, "not-found", "The details provider has no title of that kind with that number." },
 	{ 409, "module-off", "The Requests module, or the Movies or TV module, is switched off; the message says which." },
 	{ 409, "closed", "An administrator closed the title to requests, whether Axis has it or not." },
@@ -72,7 +73,10 @@ static const AxisApiErrorUse add_title_errors[] = {
 	{ 409, "needs-provider-key", "No key is set for the details provider (Settings, Metadata)." },
 	{ 409, "refused", "The Movies or TV module refused to add it; Axis's log says why." },
 	{ 429, "daily-limit", "The token added as many titles, or started as many searches, as the settings under API "
-		"allow in 24 hours. The message names the setting, and wait says when there is room." },
+		"allow in 24 hours. The message names the setting, and wait says when there is room. wait is null, and there is no "
+		"Retry-After, when waiting does not help: the setting is 0, or the call alone asks for more than it allows." },
+	{ 503, "busy", "The details provider, or TheTVDB for a series that follows its numbering, did not answer. Nothing "
+		"was added: call again after wait seconds." },
 	{ 0, NULL, NULL }
 };
 

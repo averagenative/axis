@@ -218,8 +218,15 @@ TMDb number, which the service has.
 
 Axis adds the title, monitors it and searches for it at once. It adds a
 series with all its seasons or not at all: a season that the series doesn't
-have, in the numbering it follows in Axis, refuses the whole call. No request
-appears on **Requests**: the service keeps its own record of who asked.
+have, in the numbering it follows in Axis, refuses the whole call with 400
+`invalid`. No request appears on **Requests**: the service keeps its own record
+of who asked.
+
+If Axis doesn't know a season that you name, it reads the series' seasons again
+before it refuses. It keeps the details provider's record of a running series
+for a day, though, so a season that the provider added since then is refused
+until Axis reads the record again. Have the bridge keep a request that was
+refused this way, and try it again the next day.
 
 A title Axis has already keeps its library folder, its quality profile and
 what is monitored, and the answer has `added` false. For a series, the call
@@ -242,6 +249,9 @@ With 0, a token can't add anything. Beyond a limit, the call is refused with
 429 `daily-limit` and adds nothing. The answer's `wait`, also sent as
 `Retry-After`, says how many seconds to wait: have the bridge keep the request
 and call again after that.
+
+If `wait` is `null`, waiting doesn't help: the limit is 0, or this one call asks
+for more searches than the limit allows. Raise the limit, or name fewer seasons.
 
 ### Write the numbers as numbers
 
@@ -298,8 +308,10 @@ password does not end a token.
 | 409 `module-off` from `add_movie` or `add_series` | **Requests**, **Movies** or **TV** is switched off; the message says which | Switch it on under **System**, **Settings** |
 | 409 `needs-provider-key` | No key is set for the details provider | Set it under **System**, **Settings**, **Metadata** |
 | 409 `refused` from `add_movie` or `add_series` | The **Movies** or **TV** module can't add it now, for example because the library folder's disk is read-only | Read why in Axis's log |
-| 429 `daily-limit` | The token reached a limit for 24 hours; the message names it | Wait `wait` seconds, or raise the limit |
-| 503 `busy` from `add_movie` or `add_series` | The details provider didn't answer, or Axis is busy | Call again after `wait` seconds |
+| 400 `invalid` from `add_series`, with `field` `seasons` | The series has no season with a number that you named, in the numbering it follows in Axis | Check the numbers against the series' page in Axis. If the season is new, call again the next day |
+| 429 `daily-limit` with a `wait` | The token reached a limit for 24 hours; the message names it | Wait `wait` seconds, or raise the limit |
+| 429 `daily-limit` with `wait` `null` | The limit is 0, or the call alone asks for more than it allows | Raise the limit, or name fewer seasons |
+| 503 `busy` from `add_movie` or `add_series` | The details provider didn't answer, or TheTVDB for a series that follows its numbering, or Axis is busy | Call again after `wait` seconds |
 
 ## Verified
 
@@ -323,6 +335,8 @@ password does not end a token.
 - `add_movie` and `add_series` are covered by `tests/test-api-titles.c`
   with a real database, real requests and the tests' details provider: a
   film added once and searched for once, seasons switched on once and never
-  off, repeats and calls at once, both limits for 24 hours, the scope, and
-  each refusal in the table. No request service has called them.
+  off, repeats and calls at once, both limits for 24 hours, a series that
+  follows TheTVDB's numbering (with a stand-in for TheTVDB), a season that is
+  new at the provider, the scope, and each refusal in the table. No request
+  service has called them.
 - Not yet reviewed by a person.

@@ -14,6 +14,7 @@
 #include "api/axis-api-read.h"
 #include "api/axis-api-write.h"
 #include "core/axis-proxy.h"
+#include "jobs/axis-history.h"
 #include "web/axis-login-throttle.h"
 #include "web/axis-web-auth-portal.h"
 #include "web/axis-web-limits.h"
@@ -613,6 +614,8 @@ default_target(AxisApiCall *call)
 	return out->len > 0 ? g_string_free(out, FALSE) : (g_string_free(out, TRUE), NULL);
 }
 
+G_STATIC_ASSERT(AXIS_API_USE_KEPT_DAYS == AXIS_HISTORY_API_USES_DAYS);
+
 static gint64
 use_begin(
 	AxisApiCall *call,
@@ -629,7 +632,8 @@ use_begin(
 	params[2] = target;
 	params[3] = call->address != NULL && *call->address != '\0' && strlen(call->address) <= 64 ? call->address : NULL;
 	/* The token's rows older than AXIS_API_USE_KEPT_DAYS go with the new
-	 * one (by api_token_use_token_started_idx). */
+	 * one (by api_token_use_token_started_idx); those of a token that calls
+	 * no more, by the clean-up of history (jobs/axis-history.c). */
 	if (!axis_db_pool_exec(call->api->engine.pool, "WITH old AS (DELETE FROM api_token_use WHERE token_id = $1::bigint "
 	        "AND started_at < now() - interval '" G_STRINGIFY(AXIS_API_USE_KEPT_DAYS) " days') "
 	        "INSERT INTO api_token_use (token_id, operation, target, address) "

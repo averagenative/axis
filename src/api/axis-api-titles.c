@@ -66,6 +66,13 @@ lacks_key(AxisApiCall *call)
 	return FALSE;
 }
 
+static void
+provider_silent(AxisApiCall *call)
+{
+	axis_api_call_error_wait(call, 503, "busy", "The details provider did not answer: call again later.",
+		PROVIDER_WAIT_S);
+}
+
 /* Looks the title up; answers the call and returns %NULL when it cannot. */
 static AxisMetaTitle *
 title_of(
@@ -93,8 +100,7 @@ title_of(
 	else if (!found)
 		axis_api_call_busy(call, error);
 	else
-		axis_api_call_error_wait(call, 503, "busy", "The details provider did not answer: call again later.",
-			PROVIDER_WAIT_S);
+		provider_silent(call);
 	return NULL;
 }
 
@@ -151,21 +157,6 @@ seasons_of(
 	}
 	*seasons = g_steal_pointer(&read);
 	return TRUE;
-}
-
-/* How many seasons beside the specials the record lists. */
-static guint
-count_seasons(const AxisMetaTitle *title)
-{
-	guint i;
-	guint n = 0;
-
-	for (i = 0; title->seasons != NULL && i < title->seasons->len; i++) {
-		const AxisMetaSeason *season = g_ptr_array_index(title->seasons, i);
-
-		n += season->number > 0 ? 1 : 0;
-	}
-	return n;
 }
 
 static void
@@ -225,11 +216,14 @@ admit(
 	return axis_api_call_room(user_data, titles, searches, TRUE);
 }
 
-/* The answer to what axis_requests_add_decided() failed with. */
+/* The answer to what axis_requests_add_decided() failed with; @old_record: the
+ * details provider did not answer, and the title's record is one kept from
+ * before. */
 static void
 answer_failure(
 	AxisApiCall      *call,
 	AxisRequestKind   kind,
+	gboolean          old_record,
 	const GError     *error
 ){
 	gboolean series = kind == AXIS_REQUEST_SERIES;
@@ -253,7 +247,15 @@ answer_failure(
 			"requested movies first (Media, Requests, Defaults).", NULL);
 		return;
 	case AXIS_REQUESTS_ERROR_NO_SEASON:
-		no_such_season(call);
+		/* (A season that the record kept lacks may be a new one.) */
+		if (old_record)
+			provider_silent(call);
+		else
+			no_such_season(call);
+		return;
+	case AXIS_REQUESTS_ERROR_LATER:
+		axis_api_call_error_wait(call, 503, "busy", "TheTVDB, whose numbering the series follows, did not answer. "
+			"Nothing was added: call again later.", PROVIDER_WAIT_S);
 		return;
 	case AXIS_REQUESTS_ERROR_NOT_ADMITTED:
 		/* Answered by admit(). */
@@ -293,7 +295,7 @@ add_title(
 		return;
 	if (!axis_requests_may_add_decided(engine->requests, kind, &error) ||
 	    !axis_requests_manages(engine->requests, kind, provider_of(call), id, &managed, &error)) {
-		answer_failure(call, kind, error);
+		answer_failure(call, kind, FALSE, error);
 		return;
 	}
 	if (!managed && !axis_api_call_room(call, 1, seasons != NULL ? seasons->len : 1, FALSE))
@@ -308,12 +310,14 @@ add_title(
 	decided.kind = kind;
 	decided.title_id = title->id;
 	decided.seasons = seasons;
-	decided.n_seasons = count_seasons(title);
 	decided.user = axis_api_call_actor(call);
 	decided.admit = admit;
 	decided.admit_data = call;
 	if (!axis_requests_add_decided(engine->requests, &decided, &placed, &error)) {
-		answer_failure(call, kind, error);
+		/* (Whose words may hold text from outside Axis, as below.) */
+		if (g_error_matches(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_LATER))
+			g_message("API: %s could not be added: %s", target, error->message);
+		answer_failure(call, kind, answer.problem != NULL, error);
 	} else if (placed.problem != NULL) {
 		/* A module's sentence may name the title, which is text from
 		 * outside Axis: it goes to the log, and the answer is Axis's own. */

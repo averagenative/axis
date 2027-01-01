@@ -156,6 +156,8 @@ G_BEGIN_DECLS
  *   the numbering it follows in Axis
  * @AXIS_REQUESTS_ERROR_NOT_ADMITTED: the caller's own #AxisRequestsAdmitFunc
  *   said no
+ * @AXIS_REQUESTS_ERROR_LATER: the provider of the numbering that the series
+ *   follows did not answer; nothing was added, and a later call may work
  */
 typedef enum
 {
@@ -172,7 +174,8 @@ typedef enum
 	AXIS_REQUESTS_ERROR_SAME_BOOK,
 	AXIS_REQUESTS_ERROR_OFF,
 	AXIS_REQUESTS_ERROR_NO_SEASON,
-	AXIS_REQUESTS_ERROR_NOT_ADMITTED
+	AXIS_REQUESTS_ERROR_NOT_ADMITTED,
+	AXIS_REQUESTS_ERROR_LATER
 } AxisRequestsError;
 
 /* One person's share of requests.portal_per_day (@ceiling): a third of it, at
@@ -561,7 +564,9 @@ axis_requests_kind_on(
  *
  * Asked by axis_requests_add_decided() under the title's lock, before
  * anything is added, and only when something would be.  %FALSE: nothing is.
- * It may ask the database.
+ * It may ask the database.  Asked again, with the number that counts then,
+ * when more seasons turn out to be searched for than it was asked about: how
+ * many a new series has is known once its numbering was read.
  */
 typedef gboolean (*AxisRequestsAdmitFunc)(
 	guint    titles,
@@ -577,8 +582,6 @@ typedef gboolean (*AxisRequestsAdmitFunc)(
  *   monitor and search for, in the numbering it follows in Axis; %NULL:
  *   every season but the specials when Axis does not have the series, and
  *   none when it has
- * @n_seasons: with @seasons %NULL: how many seasons the title's record lists
- *   beside the specials, which is what @admit is told for a new series
  * @user: who added it, as the history says ("alice via API (seerr)")
  * @admit: (nullable): whether that much may be added and searched for
  */
@@ -587,7 +590,6 @@ typedef struct
 	AxisRequestKind        kind;
 	gint64                 title_id;
 	const GArray          *seasons;
-	guint                  n_seasons;
 	const gchar           *user;
 	AxisRequestsAdmitFunc  admit;
 	gpointer               admit_data;

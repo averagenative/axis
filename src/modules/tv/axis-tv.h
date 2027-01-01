@@ -164,6 +164,11 @@ axis_tv_sync_batch(gint64 n_series);
  *   Its message starts with %AXIS_TV_NO_ORDER_LEAD
  * @AXIS_TV_ERROR_NO_SEASON: a season of an #AxisTvTake is not one of the
  *   series, in the numbering it follows; nothing was changed
+ * @AXIS_TV_ERROR_NO_ORDER_NOW: as %AXIS_TV_ERROR_NO_ORDER, where what stood in
+ *   the way may pass by itself (the provider did not answer); its message
+ *   starts the same for a series that was to be added
+ * @AXIS_TV_ERROR_NOT_ADMITTED: an #AxisTvTake would take more seasons than its
+ *   @admitted; nothing was changed
  */
 typedef enum
 {
@@ -177,7 +182,9 @@ typedef enum
 	AXIS_TV_ERROR_UNUSABLE,
 	AXIS_TV_ERROR_FAILED,
 	AXIS_TV_ERROR_NO_ORDER,
-	AXIS_TV_ERROR_NO_SEASON
+	AXIS_TV_ERROR_NO_SEASON,
+	AXIS_TV_ERROR_NO_ORDER_NOW,
+	AXIS_TV_ERROR_NOT_ADMITTED
 } AxisTvError;
 
 GQuark
@@ -1682,6 +1689,9 @@ axis_tv_get_releases(
  * @seasons: (nullable) (element-type gint): the seasons to take, each a
  *   season of the series in the numbering it follows; %NULL: every season
  *   but the specials
+ * @admitted: how many seasons may be taken; would more be, none is, and it
+ *   fails with %AXIS_TV_ERROR_NOT_ADMITTED
+ * @needed: (out): how many would be, also when it failed so
  * @taken: (element-type gint): (out): the caller's array, filled with the
  *   seasons switched on now, in order
  * @searches: (out): how many searches were queued for them
@@ -1696,6 +1706,8 @@ axis_tv_get_releases(
 typedef struct
 {
 	const GArray *seasons;
+	guint         admitted;
+	guint         needed;
 	GArray       *taken;
 	guint         searches;
 } AxisTvTake;
@@ -2084,8 +2096,8 @@ axis_tv_take_seasons(
 	GError      **error
 );
 
-/* How many seasons axis_tv_take_seasons() would take now (@count); it fails
- * as that does.  Changes nothing. */
+/* How many seasons axis_tv_take_seasons() would take now (@count), whatever
+ * @admitted says; it fails as that does.  Changes nothing. */
 gboolean
 axis_tv_count_take(
 	AxisTv            *self,
@@ -2093,6 +2105,24 @@ axis_tv_count_take(
 	const AxisTvTake  *take,
 	guint             *count,
 	GError           **error
+);
+
+/**
+ * axis_tv_catch_up:
+ * @seasons: (element-type gint): seasons of which the series seems to lack one
+ *
+ * The series' seasons follow the metadata store now and not at its next
+ * refresh, so that a season which the store learned of since counts as the
+ * series' own.  TheTVDB, when the series follows it, is asked for its order
+ * again first: %AXIS_TV_ERROR_NO_ORDER_NOW when it does not answer, and
+ * %AXIS_TV_ERROR_NO_ORDER when asking again would not help.  Blocks.
+ */
+gboolean
+axis_tv_catch_up(
+	AxisTv        *self,
+	gint64         series_id,
+	const GArray  *seasons,
+	GError       **error
 );
 
 /* A season monitored or not, with its episodes (the specials' too). */
