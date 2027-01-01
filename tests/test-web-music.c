@@ -856,9 +856,13 @@ test_add_from_search(Fixture *fx, gconstpointer data)
 	/* The lists and the history name it. */
 	reply = get_as(fx, fx->admin, "/music");
 	assert_contains(reply.body, "Copperfen Nights");
+	assert_contains(reply.body, "Axis searches for the albums it is to get, downloads them and imports them.");
+	assert_lacks(reply.body, "come in a later version");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/wanted");
 	assert_contains(reply.body, "Copperfen Nights");
+	assert_contains(reply.body, "Axis searches for an album once it is out and has a Music folder,");
+	assert_lacks(reply.body, "come in a later version");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/history");
 	assert_contains(reply.body, "Copperfen Nights by Bo Sample");

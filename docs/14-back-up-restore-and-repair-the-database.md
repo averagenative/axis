@@ -184,7 +184,7 @@ Each run deletes a limited number of records at a time, in short steps, so that 
 
 Each search for a movie or an episode keeps every release it found and why Axis took or left each one: the list you see when you open what a search found. These records are the largest, so Axis keeps them for a week by default. The follow-up of movies and of series deletes older ones once an hour, at most 10,000 for each a time, and the log says how many went.
 
-This setting is for movies and series. Axis doesn't delete the searches of books. Axis doesn't search for albums yet.
+This setting is for movies and series. Axis doesn't delete the searches of books or of albums.
 
 To change the time, set **Keep the searches of movies and series, with every release they considered, for** on the **History settings** card, then select **Save History settings**. It takes `1d` to `365d`, or `0` to keep searches forever, which a large library pays for in space. The **Keep history for** buttons don't change it.
 

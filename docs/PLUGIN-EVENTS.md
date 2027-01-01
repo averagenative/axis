@@ -264,8 +264,8 @@ The events of grabs, of downloads (but `download.progress`), of imports and
   Sample`. A book only: its `title_kind` is `book`, and it has no `tmdb_id`,
   `tvdb_id` or `imdb_id`.
 
-An album's downloads carry no `link` and no `by_hand`, and its imports always
-link to the import.
+An album's downloads carry no `link`, `by_hand`, `blocklist` or `retry`, and its
+imports always link to the import.
 
 `download.failed` and `download.gone` also carry what Axis does next:
 `blocklist` is `true` when Axis puts the release on the blocklist, and
