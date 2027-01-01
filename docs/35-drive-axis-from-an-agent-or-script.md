@@ -434,6 +434,11 @@ password does not end a token.
   requests, the tests' details provider and stand-ins for Open Library and
   MusicBrainz: each kind searched for and added, a series' latest season added
   alone, a book that looks like another refused, the album search that waits
-  for MusicBrainz, and the refusals of the table. No app has called them on a
-  real server yet.
+  for MusicBrainz, and the refusals of the table.
+- On one home server, on 1 January, a chat client's plugin (lattice) used them
+  over the tailnet, with a token of the scope **Read and add titles**: it read
+  the kinds, searched for a film, and added it with `add_movie` and `for`. The
+  film's history named the token and whom it was added for, and Axis searched
+  for it and grabbed a release at once. Books, albums and a series have not
+  been added through it there yet.
 - Not yet reviewed by a person.
