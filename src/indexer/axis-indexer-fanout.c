@@ -376,7 +376,6 @@ merge(
 		shown->fell_back = r->fell_back;
 		shown->also_text = r->also_text;
 		shown->cached = r->cached;
-		shown->kept = part->request.kept_only;
 		shown->n_releases = r->releases->len;
 		if (first) {
 			out->mode = r->mode;
@@ -510,7 +509,7 @@ axis_indexer_search_all(
 		if (part->source->definition_gone != NULL)
 			part->passed = g_strdup("Axis no longer ships its site definition");
 		else if (part->source->native)
-			part->passed = request->kept_only ? NULL : why_passed(part->source, request->automatic, now_us);
+			part->passed = why_passed(part->source, request->automatic, now_us);
 		else
 			plan_source(part, native_hosts);
 		if (part->passed == NULL && axis_plugin_has_hook("search.sources")) {

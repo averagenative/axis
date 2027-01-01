@@ -933,32 +933,6 @@ axis_music_soulseek_usable(
 	return TRUE;
 }
 
-gboolean
-axis_music_soulseek_has_kept(
-	AxisMusic  *self,
-	gint64      album_id,
-	gboolean   *kept,
-	GError    **error
-){
-	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *album = int_text(album_id);
-	g_autofree gchar *at = NULL;
-	const gchar *params[2];
-	gint64 now = 0;
-
-	*kept = FALSE;
-	if (!now_us(self, NULL, &now, error))
-		return FALSE;
-	at = int_text(now);
-	params[0] = album;
-	params[1] = at;
-	if (!axis_db_pool_exec(self->pool, "SELECT EXISTS (SELECT 1 FROM music_soulseek_search WHERE album_id = $1::bigint"
-	        " AND kept_until > " AT("$2") ")", 2, params, &row, error))
-		return FALSE;
-	*kept = row_bool(row, 0, 0);
-	return TRUE;
-}
-
 /* Why the source makes no search for a new request now, %NULL when it may. */
 static const gchar *
 closed(
@@ -1387,6 +1361,17 @@ mark_request(
 		source->last_scheduled_us = now;
 }
 
+/* slskd was at another search, and @item's request was none: no wait counts
+ * from it. */
+static void
+unmark_request(
+	AxisMusicSoulseek *source,
+	const Item        *item
+){
+	source->last_request_us = item->before_us;
+	source->last_scheduled_us = item->before_scheduled_us;
+}
+
 typedef struct
 {
 	Item     *item;
@@ -1479,6 +1464,7 @@ typedef struct
 	const AxisSlskdAnswers *answers;	/* of a search that was read */
 	gint64                  responses;
 	gboolean                not_made;	/* slskd made none: its use counts for nothing */
+	gboolean                busy;	/* slskd was at another search, at each try */
 	gboolean                failed;	/* and it is slskd that failed */
 	const gchar            *requeue;	/* wait again, for this word; NULL: @state ends it */
 	gint64                  requeue_s;
@@ -1523,6 +1509,8 @@ end_change(
 		note_failure(source, now);
 	else if (g_strcmp0(end->state, "read") == 0 || g_strcmp0(end->state, "unreadable") == 0)
 		end_failures(source);
+	if (end->busy)
+		unmark_request(source, end->item);
 	if (end->not_made) {
 		/* (Nothing reached the network, so nothing can follow from it.) */
 		source->unsettled_us = 0;
@@ -1636,8 +1624,6 @@ typedef struct
 	gboolean  again;	/* out: it may be asked once more, and is marked so */
 } Again;
 
-/* slskd was at another search, and @item's request was none: nothing counts it,
- * and no wait counts from it. */
 static gboolean
 refused_change(
 	AxisMusic          *self,
@@ -1651,8 +1637,7 @@ refused_change(
 	g_autofree gchar *id = int_text(item->id);
 
 	(void)self;
-	source->last_request_us = item->before_us;
-	source->last_scheduled_us = item->before_scheduled_us;
+	unmark_request(source, item);
 	source->unsettled_us = 0;
 	return set_made(conn, id, FALSE, now, error);
 }
@@ -1819,6 +1804,7 @@ post_item(
 		return set_open(self, item, error);
 	case AXIS_SLSKD_ANSWER_BUSY:
 		end.not_made = TRUE;
+		end.busy = TRUE;
 		end.requeue = "busy";
 		end.requeue_s = AXIS_MUSIC_SOULSEEK_BUSY_S;
 		return end_item(self, &end, error);
@@ -2082,8 +2068,8 @@ drop_item(
 }
 
 /* One row whose album is to be searched again: its answer came or never will
- * (@ended), or the hold is over.  Search by hand's only lists again what is
- * kept: one press asks once.  A search of the album that is in hand may
+ * (@ended), or the hold is over.  Search by hand's is only told of it, and
+ * keeps its list: one press asks once.  A search of the album that is in hand may
  * have read Soulseek's part already, so its mark stays until one was made. */
 static gboolean
 follow_row(

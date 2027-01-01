@@ -1114,15 +1114,6 @@ soulseek_search(
 	part->name = g_strdup("Soulseek");
 	part->kind = g_strdup("soulseek");
 	part->mode = AXIS_INDEXER_BY_TEXT;
-	if (ask->kept_only) {
-		if (!axis_music_soulseek_has_kept(data, album->album_id, &have, error))
-			return FALSE;
-		part->asked = part->kept = have;
-		if (!have)
-			part->not_asked = g_strdup("it has no answer that is kept");
-		*result_out = g_steal_pointer(&result);
-		return TRUE;
-	}
 	for (i = 0; i < ask->takeable->len; i++) {
 		const AxisAcquireConsidered *c = g_ptr_array_index(ask->takeable, i);
 		const Read *read = c->data;
@@ -1298,13 +1289,12 @@ count_search(
 	return ok;
 }
 
-static gboolean
-run_search(
+gboolean
+axis_music_run_search(
 	AxisMusic                *self,
 	gint64                    album_id,
 	const gchar              *cause,
 	const gchar              *user,
-	gboolean                  kept_only,
 	GCancellable             *cancellable,
 	AxisAcquireSearchReport  *report_out,
 	GError                  **error
@@ -1325,7 +1315,6 @@ run_search(
 	memset(&target, 0, sizeof(target));
 	target.owner_id = album_id;
 	target.person = g_strcmp0(cause, "manual") == 0 || g_strcmp0(cause, "list") == 0;
-	target.kept_only = kept_only;
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
 	/* The first search that asked the indexers and had an answer starts the
@@ -1362,28 +1351,28 @@ run_search(
 	return TRUE;
 }
 
-gboolean
-axis_music_run_search(
-	AxisMusic                *self,
-	gint64                    album_id,
-	const gchar              *cause,
-	const gchar              *user,
-	GCancellable             *cancellable,
-	AxisAcquireSearchReport  *report,
-	GError                  **error
-){
-	return run_search(self, album_id, cause, user, FALSE, cancellable, report, error);
-}
-
+/* The list keeps its releases and what the indexers said, whatever became of
+ * their stored answers, of an indexer or of a client since.  One that waits
+ * for an answer of its own is told of that one only. */
 gboolean
 axis_music_run_list_again(
-	AxisMusic                *self,
-	gint64                    album_id,
-	GCancellable             *cancellable,
-	AxisAcquireSearchReport  *report,
-	GError                  **error
+	AxisMusic  *self,
+	gint64      album_id,
+	GError    **error
 ){
-	return run_search(self, album_id, "list", NULL, TRUE, cancellable, report, error);
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	const gchar *params[2] = { id, "Soulseek" AXIS_ACQUIRE_ANSWERS_LATER };
+
+	return axis_db_pool_exec(self->pool, "UPDATE music_search l SET how = left(CASE"
+		"  WHEN strpos(coalesce(l.how, ''), $2::text) > 0 THEN replace(l.how, $2::text, 'Soulseek: ' || a.said)"
+		"  ELSE concat_ws('; ', nullif(l.how, ''), 'Soulseek: ' || a.said) END, 1000)"
+		" FROM (SELECT CASE WHEN s.state <> 'read' THEN 'its search has no answer: ' || s.problem"
+		"   WHEN s.responses = 0 THEN 'nobody answered' WHEN s.responses = 1 THEN '1 person answered'"
+		"   ELSE s.responses || ' people answered' END AS said FROM music_soulseek_search s"
+		"  WHERE s.album_id = $1::bigint AND s.ended_at IS NOT NULL ORDER BY s.id DESC LIMIT 1) a"
+		" WHERE a.said IS NOT NULL AND l.id = (SELECT max(m.id) FROM music_search m WHERE m.album_id = $1::bigint"
+		" AND m.cause = 'list') AND NOT EXISTS (SELECT 1 FROM music_soulseek_search w WHERE w.album_id = $1::bigint"
+		" AND w.for_list AND w.ended_at IS NULL)", 2, params, NULL, error);
 }
 
 gboolean

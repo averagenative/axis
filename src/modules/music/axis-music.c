@@ -843,13 +843,11 @@ search_handler(
 	}
 	if (user != NULL && (strlen(user) > 200 || !g_utf8_validate(user, -1, NULL)))
 		user = NULL;
-	if (g_strcmp0(cause, "list") == 0 && json_object_get_boolean_member_with_default(payload, AXIS_MUSIC_SEARCH_KEPT, FALSE)) {
-		if (!axis_music_run_list_again(self, album_id, axis_job_context_get_cancellable(context), &report, error))
-			return FALSE;
-	} else if (!axis_music_run_search(self, album_id, cause, user, axis_job_context_get_cancellable(context), &report,
-	        error)) {
+	if (g_strcmp0(cause, "list") == 0 && json_object_get_boolean_member_with_default(payload, AXIS_MUSIC_SEARCH_KEPT, FALSE))
+		return axis_music_run_list_again(self, album_id, error);
+	if (!axis_music_run_search(self, album_id, cause, user, axis_job_context_get_cancellable(context), &report,
+	        error))
 		return FALSE;
-	}
 	if (report.skipped != NULL)
 		axis_job_context_set_progress(context, 1.0, report.skipped);
 	else if (report.outcome != NULL)

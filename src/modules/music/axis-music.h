@@ -2488,15 +2488,14 @@ axis_music_run_search(
 	GError                  **error
 );
 
-/* A manual search listed again once Soulseek answered it: it asks nobody,
- * neither Soulseek nor the indexers, and reads what they answered. */
+/* The album's latest manual search once Soulseek's answer to it came or never
+ * will: the list says what became of it, and keeps all else that it has.
+ * Nobody is asked, neither Soulseek nor an indexer. */
 gboolean
 axis_music_run_list_again(
-	AxisMusic                *self,
-	gint64                    album_id,
-	GCancellable             *cancellable,
-	AxisAcquireSearchReport  *report,
-	GError                  **error
+	AxisMusic  *self,
+	gint64      album_id,
+	GError    **error
 );
 
 /* What the music.follow job does: the acquisition layer's follow-up of the

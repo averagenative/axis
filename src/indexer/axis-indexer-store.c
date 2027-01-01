@@ -778,7 +778,6 @@ axis_indexer_store_get_search(
 	AxisDbConn               *conn,
 	gint64                    source_id,
 	const gchar              *key,
-	gboolean                  any_age,
 	AxisIndexerSearchResult **found,
 	GError                  **error
 ){
@@ -788,18 +787,17 @@ axis_indexer_store_get_search(
 	g_autofree gchar *sql = g_strdup_printf("%s WHERE r.search_id = $1::bigint ORDER BY r.position", release_columns);
 	g_autofree gchar *search_text = NULL;
 	AxisIndexerSearchResult *search;
-	const gchar *params[3];
+	const gchar *params[2];
 	guint i;
 
 	*found = NULL;
 	params[0] = source_text;
 	params[1] = key;
-	params[2] = any_age ? "true" : "false";
 	if (!axis_db_conn_exec(conn,
 	        "SELECT id, mode, fell_back, n_off_origin, n_unusable, n_skipped, truncated, coalesce(n_indexers, -1),"
 	        " array_to_string(failed_names, chr(31)), " US("created_at") ", " US("expires_at") ", also_text"
-	        " FROM indexer_search WHERE source_id = $1::bigint AND request_key = $2::text"
-	        " AND ($3::boolean OR expires_at > now())", 3, params, &result, error))
+	        " FROM indexer_search WHERE source_id = $1::bigint AND request_key = $2::text AND expires_at > now()",
+	        2, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;

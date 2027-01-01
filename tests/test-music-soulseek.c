@@ -2237,7 +2237,7 @@ run_list_job(
 		" 'queued' AND payload->>'cause' = 'list'");
 	forget_jobs(fx);
 	if (strcmp(kept, "true") == 0)
-		g_assert_true(axis_music_run_list_again(fx->music, id, NULL, NULL, &error));
+		g_assert_true(axis_music_run_list_again(fx->music, id, &error));
 	else
 		g_free(search(fx, id, "list"));
 	g_assert_no_error(error);
@@ -2279,8 +2279,10 @@ test_list_once(Fixture *fx, gconstpointer data)
 		" music_search s ORDER BY id DESC LIMIT 1");
 	g_test_message("%s", how);
 	g_assert_true(g_str_has_prefix(how, "listed 1 NewsOwl"));
-	g_assert_nonnull(strstr(how, "Soulseek, from an answer that was kept: 0 releases"));
-	g_assert_nonnull(strstr(how, ", from an answer that was kept: 1 release;"));
+	g_assert_nonnull(strstr(how, ": 1 release; Soulseek: 1 person answered"));
+	g_assert_null(strstr(how, "answers later"));
+	/* It is the list of the press, and no second one. */
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_search"), ==, 1);
 }
 
 /* A person's press while the list waits to be shown again asks. */
@@ -2671,6 +2673,245 @@ test_conflict_repeats(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 3);
 }
 
+/* ── A late answer, and what a restart or a busy slskd leaves ───── */
+
+/* How many releases the page of Search by hand lists, and its words. */
+static gint64
+listed(Fixture *fx)
+{
+	g_autofree gchar *text = q(fx, "SELECT outcome || ': ' || outcome_text || ' / ' || how FROM music_search"
+		" WHERE cause = 'list' ORDER BY id DESC LIMIT 1");
+
+	g_test_message("%s", text);
+	return number(fx, "SELECT count(*) FROM music_candidate WHERE search_id = (SELECT max(id) FROM music_search"
+		" WHERE cause = 'list')");
+}
+
+/* Soulseek's answer comes after the indexers' answers expired (15 minutes) and
+ * the job that removes them ran (every 5): the list keeps what it had. */
+static void
+test_list_expired(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 id = copperfen(fx);
+	guint n = 0;
+
+	(void)data;
+	usenet(fx, "MP3 320");
+	ready(fx, FALSE);
+	g_free(search(fx, id, "list"));
+	g_assert_cmpint(listed(fx), ==, 1);
+	step(fx, 20 * MINUTE);
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET created_at = now() - interval '20 minutes', expires_at = now() -"
+		" interval '5 minutes'");
+	g_assert_true(axis_indexers_expire(fx->indexers, &n, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n, ==, 1);
+	(void)turn(fx);
+	assert_row(fx, id, "read");
+	g_assert_cmpuint(run_list_job(fx, id), ==, 1);
+	g_assert_cmpint(listed(fx), ==, 1);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_search WHERE outcome = 'listed' AND how LIKE '%Soulseek: 1 person"
+		" answered' AND outcome_text LIKE '1 release was found%'"), ==, 1);
+}
+
+/* A newer press waits for an answer of its own: the earlier one's is not said
+ * to be it. */
+static void
+test_list_newer_waits(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *waits = NULL;
+	g_autofree gchar *told = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	usenet(fx, "MP3 320");
+	ready(fx, FALSE);
+	g_free(search(fx, id, "list"));
+	(void)turn(fx);
+	assert_row(fx, id, "read");
+	forget_jobs(fx);
+	g_free(search(fx, id, "list"));
+	assert_row(fx, id, "queued");
+	g_assert_true(axis_music_run_list_again(fx->music, id, &error));
+	g_assert_no_error(error);
+	waits = q(fx, "SELECT how FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_true(g_str_has_suffix(waits, "; Soulseek, which answers later"));
+	step(fx, MINUTE);
+	(void)turn(fx);
+	g_assert_cmpuint(run_list_job(fx, id), ==, 1);
+	told = q(fx, "SELECT how FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_true(g_str_has_suffix(told, ": 1 release; Soulseek: 1 person answered"));
+}
+
+/* With slskd and no indexer, a search that slskd failed is not said to be for
+ * want of an indexer. */
+static void
+test_list_lost_no_indexer(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *outcome = NULL;
+	g_autofree gchar *how = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_status = 500;
+	first = search(fx, id, "list");
+	g_assert_cmpstr(first, ==, "listed");
+	(void)turn(fx);
+	assert_row(fx, id, "lost");
+	g_assert_cmpuint(run_list_job(fx, id), ==, 1);
+	(void)listed(fx);
+	outcome = q(fx, "SELECT outcome FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(outcome, ==, "listed");
+	how = q(fx, "SELECT how FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(how, ==, "Soulseek: its search has no answer: slskd failed to make it");
+}
+
+/* An indexer that failed the press gave no answer: the list goes on saying
+ * why, once Soulseek's came. */
+static void
+test_list_indexer_failed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *how = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 id = copperfen(fx);
+
+	(void)data;
+	usenet(fx, "MP3 320");
+	ready(fx, FALSE);
+	axis_test_newznab_free(fx->nzb);
+	fx->nzb = NULL;
+	g_free(search(fx, id, "list"));
+	before = q(fx, "SELECT outcome || ': ' || outcome_text FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_nonnull(strstr(before, "could not get an answer from the indexer"));
+	(void)turn(fx);
+	g_assert_cmpuint(run_list_job(fx, id), ==, 1);
+	after = q(fx, "SELECT outcome || ': ' || outcome_text FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(after, ==, before);
+	how = q(fx, "SELECT how FROM music_search ORDER BY id DESC LIMIT 1");
+	g_assert_true(g_str_has_suffix(how, "Soulseek: 1 person answered"));
+}
+
+/* Each search that cannot be deleted is tried once in the one turn, and a key
+ * that is refused is every search's: one call. */
+static void
+test_delete_same_turn(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	(void)data;
+	ready(fx, FALSE);
+	for (i = 0; i < 3; i++) {
+		step(fx, MINUTE);
+		g_assert_true(ask(fx, album(fx), "manual"));
+		(void)turn(fx);
+	}
+	axis_test_slskd_forget_calls(fx->slskd);
+	/* Each alone fails: every one is tried in the one turn. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_search SET deleted_at = NULL");
+	fx->slskd->delete_status = 500;
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 3);
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 3);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_search WHERE delete_next_at IS NOT NULL"), ==, 3);
+	step(fx, 11 * MINUTE);
+	fx->slskd->delete_status = 401;
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 4);
+	(void)turn(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, DROP), ==, 4);
+	step(fx, 11 * MINUTE);
+	fx->slskd->delete_status = 0;
+	(void)turn(fx);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_soulseek_search WHERE deleted_at IS NULL OR delete_failed_at IS"
+		" NOT NULL OR delete_next_at IS NOT NULL"), ==, 0);
+}
+
+/* The run of failures and its wait are the same after a restart. */
+static void
+test_failing_restart(Fixture *fx, gconstpointer data)
+{
+	gint64 id = 0;
+	guint i;
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_status = 500;
+	for (i = 0; i < 3; i++) {
+		id = album(fx);
+		g_assert_true(ask(fx, id, "manual"));
+		(void)turn(fx);
+		step(fx, MINUTE);
+		axis_music_soulseek_set_started(fx->music);
+	}
+	g_assert_cmpint(number(fx, "SELECT failures FROM music_soulseek_source"), ==, 3);
+	id = album(fx);
+	g_assert_true(ask(fx, id, "manual"));
+	axis_music_soulseek_set_started(fx->music);
+	(void)turn(fx);
+	assert_row(fx, id, "queued failing");
+	g_assert_cmpuint(posts(fx), ==, 3);
+	fx->slskd->search_status = 0;
+	step(fx, HOUR);
+	(void)turn(fx);
+	assert_row(fx, id, "read");
+}
+
+/* slskd was busy at each of the three tries: no request was made, so no wait
+ * of another search counts from one. */
+static void
+test_busy_to_the_end(Fixture *fx, gconstpointer data)
+{
+	gint64 first = album(fx);
+	gint64 second = album(fx);
+
+	(void)data;
+	ready(fx, TRUE);
+	fx->slskd->search_busy = 3;
+	g_assert_true(ask(fx, first, "scheduled"));
+	(void)turn(fx);
+	g_assert_cmpuint(posts(fx), ==, 3);
+	assert_row(fx, first, "queued busy");
+	g_assert_true(ask(fx, second, "scheduled"));
+	step(fx, MINUTE);
+	(void)turn(fx);
+	assert_row(fx, second, "read");
+}
+
+static gpointer
+change_address(gpointer data)
+{
+	Fixture *fx = data;
+
+	while (posts(fx) == 0)
+		g_usleep(5 * 1000);
+	axis_test_db_exec(fx->t->db, "UPDATE download_client SET base_path = '/made-up' WHERE kind = '" AXIS_DOWNLOAD_SLSKD_NAME "'");
+	return NULL;
+}
+
+/* The client becomes another slskd while a busy one is waited for. */
+static void
+test_busy_client_changed(Fixture *fx, gconstpointer data)
+{
+	gint64 id = album(fx);
+	GThread *thread;
+
+	(void)data;
+	ready(fx, FALSE);
+	fx->slskd->search_busy = 2;
+	g_assert_true(ask(fx, id, "manual"));
+	thread = g_thread_new("address", change_address, fx);
+	(void)turn(fx);
+	g_thread_join(thread);
+	g_assert_cmpuint(posts(fx), ==, 1);
+	assert_row(fx, id, "queued account");
+}
+
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/music/soulseek/" name, Fixture, NULL, func)
 
 int
@@ -2749,5 +2990,13 @@ main(int argc, char **argv)
 	ADD("crash-before-delete", test_crash_before_delete);
 	ADD("delete-blocked", test_delete_blocked);
 	ADD("delete-waiting", test_delete_waiting);
+	ADD("list-expired", test_list_expired);
+	ADD("list-newer-waits", test_list_newer_waits);
+	ADD("list-lost-no-indexer", test_list_lost_no_indexer);
+	ADD("list-indexer-failed", test_list_indexer_failed);
+	ADD("delete-same-turn", test_delete_same_turn);
+	ADD("failing-restart", test_failing_restart);
+	ADD("busy-to-the-end", test_busy_to_the_end);
+	ADD("busy-client-changed", test_busy_client_changed);
 	return g_test_run();
 }

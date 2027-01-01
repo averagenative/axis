@@ -240,15 +240,6 @@ axis_music_soulseek_usable(
 	GError    **error
 );
 
-/* Whether an answer of Soulseek's for the album still stands. */
-gboolean
-axis_music_soulseek_has_kept(
-	AxisMusic  *self,
-	gint64      album_id,
-	gboolean   *kept,
-	GError    **error
-);
-
 /* A search of the album @album_id, of @cause, asks Soulseek for it, by the
  * table of causes: a row is made or joined, and the job told.  @have_preferred:
  * an indexer's release of a preferred format can be taken now, so that it is

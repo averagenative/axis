@@ -336,15 +336,13 @@ axis_indexer_store_alternatives(
 	GError     **error
 );
 
-/* The stored, unexpired search of @key at the source (with @any_age an expired
- * one too, while it is there), with its releases (never their secrets);
- * *@result %NULL when there is none. */
+/* The stored, unexpired search of @key at the source, with its releases
+ * (never their secrets); *@result %NULL when there is none. */
 gboolean
 axis_indexer_store_get_search(
 	AxisDbConn               *conn,
 	gint64                    source_id,
 	const gchar              *key,
-	gboolean                  any_age,
 	AxisIndexerSearchResult **result,
 	GError                  **error
 );

@@ -1125,8 +1125,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisIndexerSearchResult, axis_indexer_search_resul
  *   release, no problem, and nobody waits for it.  With @not_asked, it was not
  *   asked yet, and perhaps never is
  * @kept: with @asked, it answered from what it was told on an earlier day, up
- *   to weeks ago, or the request was for what is kept only
- *   (AxisIndexerRequest.kept_only): nobody was asked for it
+ *   to weeks ago: nobody was asked for it
  *
  * One indexer's or source's share of a search of all of them.
  */
