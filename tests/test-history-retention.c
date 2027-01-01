@@ -1532,8 +1532,6 @@ test_presets_refused(Page *fx, gconstpointer data)
 	assert_all_four(fx, 90 * 86400);
 }
 
-/* ── Registration ───────────────────────────────────────────────── */
-
 /* ── Music ──────────────────────────────────────────────────────── */
 
 /* An event of the album @album, @kind, by @user (nullable), @when (SQL). */
@@ -1633,6 +1631,44 @@ test_music(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(report.deleted[AXIS_HISTORY_MUSIC_GRABS], ==, 0);
 }
 
+/*
+ * Task 10.21: an entry of an album's blocklist that had an end goes, once it
+ * ended longer ago than grabs are kept, and then the grab that it kept.  One
+ * that ended lately, one that has not ended and one with no end stay, each
+ * with its grab.
+ */
+static void
+test_music_ended_blocks(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const ends[] = { OLD, RECENT, "now() + interval '1 day'", "NULL" };
+	AxisHistoryReport report;
+	gint64 grabs[G_N_ELEMENTS(ends)];
+	gint64 blocks[G_N_ELEMENTS(ends)];
+	gint64 album;
+	guint i;
+
+	(void)data;
+	album = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('album', 'Made-up Copperfen Nights', 2019, 'released', 'fixture', 'm1') RETURNING id) INSERT INTO"
+		" music_album (title_id, profile_id) SELECT t.id, (SELECT min(id) FROM music_profile) FROM t RETURNING id");
+	for (i = 0; i < G_N_ELEMENTS(ends); i++) {
+		grabs[i] = add_music_grab(fx, album, OLD);
+		blocks[i] = qi(fx, "INSERT INTO music_blocklist (album_id, key, name_key, release_name, reason, grab_id,"
+			" created_at, expires_at) VALUES (%" G_GINT64_FORMAT ", 'name:made-up-%u', 'made-up-%u', 'Made up',"
+			" 'failed', %" G_GINT64_FORMAT ", %s, %s) RETURNING id", album, i, i, grabs[i], OLD, ends[i]);
+	}
+	for (i = 0; i < AXIS_HISTORY_GRABS_KEPT; i++)
+		add_music_grab(fx, album, OLD);
+	run(fx, &report);
+	for (i = 0; i < G_N_ELEMENTS(ends); i++) {
+		g_test_message("the entry that ends %s", ends[i]);
+		g_assert_cmpint(exists(fx, "music_blocklist", blocks[i]), ==, i > 0);
+		g_assert_cmpint(exists(fx, "music_grab", grabs[i]), ==, i > 0);
+	}
+}
+
+/* ── Registration ───────────────────────────────────────────────── */
+
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/history/" name, Fixture, NULL, func)
 
 int
@@ -1672,6 +1708,7 @@ main(int argc, char **argv)
 	}
 
 	ADD("retention/music", test_music);
+	ADD("retention/music-ended-blocks", test_music_ended_blocks);
 
 	ADD("runs/a-chain-in-one-run", test_chain_in_one_run);
 	ADD("runs/batches-are-bounded", test_batches_are_bounded);

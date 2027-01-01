@@ -2619,6 +2619,9 @@ axis_import_download_folder_removals(
 	        " d.release_name, EXISTS (SELECT 1 FROM import j WHERE j.download_id = d.id AND j.state = 'dismissed'"
 	        " AND j.reason = 'download_deleted')"
 	        " FROM download d WHERE d.folder_removal IN ('pending', 'waiting')"
+	        /* (Its client deletes no files: the downloads layer removes its
+	         * folder itself, axis_downloads_retry_folders().) */
+	        " AND d.protocol <> 'soulseek'"
 	        " AND d.state IN ('removed', 'gone')"
 	        " AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = d.id AND i.state = 'imported')"
 	        " AND ($2::bigint = 0 OR d.id = $2::bigint)"

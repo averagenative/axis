@@ -6,7 +6,8 @@
  * its second user; its behaviour for the media servers is unchanged (their
  * configs leave the newer fields at NULL, which are the old texts).  The
  * download clients added sessions: a connection that keeps its origin's
- * cookies in memory and, for a download client only, may POST.
+ * cookies in memory and, for a download client only, may POST (and PUT and
+ * DELETE, when it was given axis_http_session_allow_rest()).
  */
 
 #include "core/axis-http.h"
@@ -41,6 +42,7 @@ struct _AxisHttpSession
 	GCancellable    *cancellable;	/* owned reference, nullable */
 	AxisHttpCookies *cookies;	/* download clients only */
 	GPtrArray       *secrets;	/* gchar *, wiped */
+	gboolean         rest;		/* axis_http_session_allow_rest() */
 };
 
 typedef struct
@@ -1207,6 +1209,7 @@ on_sent(
 	     ((run->session != NULL && (run->session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
 	       run->session->purpose == AXIS_HTTP_PURPOSE_PLUGIN)) ||
 	      (run->session == NULL && run->config->traffic == AXIS_OUTBOUND_TRAFFIC_INDEXER))) ||
+	    (status == 400 && run->session != NULL && run->session->rest && run->response != NULL) ||
 	    (run->keep_refusal && run->response != NULL && status >= 400 && status <= 599)) {
 		/* A download client's 403 may say why in its body, and an indexer's
 		 * may be a browser challenge's page; a pinned OAuth or GraphQL
@@ -1858,6 +1861,14 @@ request(
 		/* A PUT is a plugin's alone (a notice sent to Matrix). */
 		if (session != NULL && session->purpose == AXIS_HTTP_PURPOSE_PLUGIN && strcmp(method, SOUP_METHOD_PUT) == 0)
 			download_post = TRUE;
+		/* And a download client's whose session was given it: one whose API has
+		 * them (slskd's).  A DELETE has no body. */
+		gboolean bare = FALSE;
+		if (session != NULL && session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT && session->rest) {
+			bare = strcmp(method, SOUP_METHOD_DELETE) == 0;
+			if (bare || strcmp(method, SOUP_METHOD_PUT) == 0)
+				download_post = TRUE;
+		}
 		gboolean is_pinned = session == NULL && pinned_permitted(pinned, method, path);
 
 		if (!download_post && !is_pinned) {
@@ -1867,12 +1878,12 @@ request(
 				"nothing was sent to %s", peer);
 			return FALSE;
 		}
-		if (request_body == NULL || !content_type_is_plain(content_type)) {
+		if (!bare && (request_body == NULL || !content_type_is_plain(content_type))) {
 			g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
 				"the request to %s has no body or no valid content type; nothing was sent", peer);
 			return FALSE;
 		}
-		if (g_bytes_get_size(request_body) > AXIS_HTTP_MAX_REQUEST_BYTES) {
+		if (request_body != NULL && g_bytes_get_size(request_body) > AXIS_HTTP_MAX_REQUEST_BYTES) {
 			g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TOO_LARGE,
 				"the request to %s is larger than the limit; nothing was sent", peer);
 			return FALSE;
@@ -2139,6 +2150,14 @@ axis_http_session_add_secret(
 }
 
 void
+axis_http_session_allow_rest(AxisHttpSession *self)
+{
+	g_return_if_fail(self != NULL && self->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT);
+
+	self->rest = TRUE;
+}
+
+void
 axis_http_session_set_cancellable(
 	AxisHttpSession *self,
 	GCancellable    *cancellable
@@ -2199,6 +2218,21 @@ axis_http_session_put(
 
 	return request(&self->config, self, SOUP_METHOD_PUT, path, content_type, request_body, headers, FALSE,
 		PINNED_NONE, NULL, body, response, error);
+}
+
+gboolean
+axis_http_session_delete(
+	AxisHttpSession     *self,
+	const gchar         *path,
+	const gchar *const  *headers,
+	GBytes             **body,
+	AxisHttpResponse    *response,
+	GError             **error
+){
+	g_return_val_if_fail(self != NULL && body != NULL, FALSE);
+
+	return request(&self->config, self, SOUP_METHOD_DELETE, path, NULL, NULL, headers, FALSE, PINNED_NONE, NULL,
+		body, response, error);
 }
 
 /* ── The one write to a media server ────────────────────────────── */

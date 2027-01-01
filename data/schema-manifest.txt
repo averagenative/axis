@@ -1158,6 +1158,7 @@ column	download.eta_s	type=bigint	null=yes	default=	identity=	generated=
 column	download.failure	type=text	null=yes	default=	identity=	generated=
 column	download.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	download.folder_removal	type=text	null=yes	default=	identity=	generated=
+column	download.folder_removal_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	download.folder_removal_text	type=text	null=yes	default=	identity=	generated=
 column	download.id	type=bigint	null=no	default=	identity=always	generated=
 column	download.info_hash	type=text	null=yes	default=	identity=	generated=
@@ -1187,6 +1188,7 @@ column	download_client.base_path	type=text	null=no	default=''::text	identity=	ge
 column	download_client.category	type=text	null=no	default='axis'::text	identity=	generated=
 column	download_client.category_exists	type=boolean	null=yes	default=	identity=	generated=
 column	download_client.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	download_client.downloads_folder	type=text	null=yes	default=	identity=	generated=
 column	download_client.enabled	type=boolean	null=no	default=true	identity=	generated=
 column	download_client.id	type=bigint	null=no	default=	identity=always	generated=
 column	download_client.kind	type=text	null=no	default=	identity=	generated=
@@ -2264,6 +2266,7 @@ column	music_beside.question	type=text	null=no	default=	identity=	generated=
 column	music_blocklist.album_id	type=bigint	null=no	default=	identity=	generated=
 column	music_blocklist.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_blocklist.created_by	type=text	null=yes	default=	identity=	generated=
+column	music_blocklist.expires_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_blocklist.grab_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_blocklist.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_blocklist.indexer	type=text	null=yes	default=	identity=	generated=
@@ -3707,7 +3710,7 @@ constraint	download.download_folder_removal	type=check	definition=CHECK folder_r
 constraint	download.download_folder_removal_text	type=check	definition=CHECK folder_removal_text IS NULL OR char_lengthfolder_removal_text <= 1000	deferrable=no	valid=yes
 constraint	download.download_hash_form	type=check	definition=CHECK info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text	deferrable=no	valid=yes
 constraint	download.download_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	download.download_protocol	type=check	definition=CHECK protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text]	deferrable=no	valid=yes
+constraint	download.download_protocol	type=check	definition=CHECK protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text, 'soulseek'::text]	deferrable=no	valid=yes
 constraint	download.download_ref_form	type=check	definition=CHECK client_ref IS NULL OR char_lengthclient_ref >= 1 AND char_lengthclient_ref <= 255 AND client_ref !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	download.download_ref_known	type=check	definition=CHECK client_ref IS NOT NULL OR state = ANY ARRAY['sending'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	download.download_source	type=check	definition=CHECK source = ANY ARRAY['file'::text, 'magnet'::text, 'address'::text]	deferrable=no	valid=yes
@@ -3718,6 +3721,7 @@ constraint	download.download_volume_id_fkey	type=foreign key	columns=volume_id	r
 constraint	download_client.download_client_address_form	type=check	definition=CHECK address = ''::text OR char_lengthaddress >= 8 AND char_lengthaddress <= 255 AND address ~ '^https?://[^/?#@\s]+$'::text	deferrable=no	valid=yes
 constraint	download_client.download_client_base_path_form	type=check	definition=CHECK base_path = ''::text OR char_lengthbase_path <= 128 AND base_path ~ '^/[A-Za-z0-9._~-]++$'::text AND base_path !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes
 constraint	download_client.download_client_category_form	type=check	definition=CHECK category ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'::text	deferrable=no	valid=yes
+constraint	download_client.download_client_downloads_folder	type=check	definition=CHECK downloads_folder IS NULL OR char_lengthdownloads_folder >= 2 AND char_lengthdownloads_folder <= 1024 AND downloads_folder ~ '^/'::text AND downloads_folder !~ '/$'::text AND downloads_folder !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	download_client.download_client_kind_form	type=check	definition=CHECK kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	download_client.download_client_leftover_count	type=check	definition=CHECK leftover_count IS NULL OR leftover_count >= 0	deferrable=no	valid=yes
 constraint	download_client.download_client_name_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 64 AND name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
@@ -3777,7 +3781,7 @@ constraint	import.import_kind	type=check	definition=CHECK kind = ANY ARRAY['auto
 constraint	import.import_mode	type=check	definition=CHECK mode IS NULL OR mode = ANY ARRAY['hardlink'::text, 'copy'::text, 'move'::text, 'move_copy'::text]	deferrable=no	valid=yes
 constraint	import.import_module_form	type=check	definition=CHECK module ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
 constraint	import.import_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text]	deferrable=no	valid=yes
+constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text, 'soulseek'::text]	deferrable=no	valid=yes
 constraint	import.import_removal	type=check	definition=CHECK client_removal IS NULL OR client_removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text, 'gone'::text]	deferrable=no	valid=yes
 constraint	import.import_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	import.import_source_volume_id_fkey	type=foreign key	columns=source_volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -4231,11 +4235,11 @@ constraint	music_beside.music_beside_how	type=check	definition=CHECK how = ANY A
 constraint	music_beside.music_beside_pkey	type=primary key	columns=album_id, download_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_beside.music_beside_question	type=check	definition=CHECK question ~ '^[0-9a-f]{32}$'::text	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	music_blocklist.music_blocklist_form	type=check	definition=CHECK key ~ '^hash:[0-9a-f]{40}$'::text OR key ~~ 'name:%'::text AND char_lengthkey <= 410 AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND reason = ANY ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'unfetchable'::text, 'refused'::text, 'given_up'::text, 'blocked'::text, 'fake'::text] AND reason_text IS NULL OR char_lengthreason_text <= 1000 AND created_by IS NULL OR char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_form	type=check	definition=CHECK key ~ '^hash:[0-9a-f]{40}$'::text OR key ~ '^soulseek:[0-9a-f]{64}$'::text OR key ~~ 'name:%'::text AND char_lengthkey <= 410 AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND reason = ANY ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'unfetchable'::text, 'refused'::text, 'given_up'::text, 'blocked'::text, 'fake'::text] AND reason_text IS NULL OR char_lengthreason_text <= 1000 AND created_by IS NULL OR char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_grab_id_fkey	type=foreign key	columns=grab_id	references=music_grab (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_unique	type=unique	columns=album_id, key	nulls=distinct	deferrable=no	valid=yes
-constraint	music_candidate.music_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'soulseek'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_position	type=unique	columns=search_id, position	nulls=distinct	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text, 'lossless'::text, 'MP3'::text, 'other'::text]	deferrable=no	valid=yes
@@ -4320,7 +4324,7 @@ constraint	music_grab.music_grab_close	type=check	definition=CHECK closed_at IS 
 constraint	music_grab.music_grab_close_reason	type=check	definition=CHECK close_reason IS NULL OR close_reason = ANY ARRAY['not_sent'::text, 'failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'removed'::text, 'abandoned'::text, 'given_up'::text, 'imported'::text, 'dismissed'::text, 'files_gone'::text, 'not_imported'::text, 'deleted'::text, 'replaced'::text, 'fake'::text]	deferrable=no	valid=yes
 constraint	music_grab.music_grab_download_id_fkey	type=foreign key	columns=download_id	references=download (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_grab.music_grab_forced	type=check	definition=CHECK jsonb_typeofforced = 'array'::text AND jsonb_array_lengthforced = 0 OR set_aside = 'hand'::text AND bound	deferrable=no	valid=yes
-constraint	music_grab.music_grab_form	type=check	definition=CHECK char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND grabbed_by IS NULL OR char_lengthgrabbed_by >= 1 AND char_lengthgrabbed_by <= 200 AND why IS NULL OR char_lengthwhy <= 2000 AND close_text IS NULL OR char_lengthclose_text <= 1000 AND removal_text IS NULL OR char_lengthremoval_text <= 1000	deferrable=no	valid=yes
+constraint	music_grab.music_grab_form	type=check	definition=CHECK char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'soulseek'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND grabbed_by IS NULL OR char_lengthgrabbed_by >= 1 AND char_lengthgrabbed_by <= 200 AND why IS NULL OR char_lengthwhy <= 2000 AND close_text IS NULL OR char_lengthclose_text <= 1000 AND removal_text IS NULL OR char_lengthremoval_text <= 1000	deferrable=no	valid=yes
 constraint	music_grab.music_grab_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_grab.music_grab_removal	type=check	definition=CHECK removal IS NULL OR removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	music_grab.music_grab_search_id_fkey	type=foreign key	columns=search_id	references=music_search (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -5110,6 +5114,7 @@ index	music_artist.music_artist_profile	unique=no	definition=USING btree (profil
 index	music_artist.music_artist_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_artist_folder.music_artist_folder_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_beside.music_beside_download	unique=no	definition=USING btree (download_id)	valid=yes
+index	music_blocklist.music_blocklist_ended	unique=no	definition=USING btree (expires_at, id) WHERE (expires_at IS NOT NULL)	valid=yes
 index	music_blocklist.music_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
 index	music_disk_unit.music_disk_unit_album	unique=no	definition=USING btree (album_id) WHERE (album_id IS NOT NULL)	valid=yes
 index	music_disk_unit.music_disk_unit_answer	unique=no	definition=USING btree (answer_title_id) WHERE (answer_title_id IS NOT NULL)	valid=yes

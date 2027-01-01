@@ -2386,6 +2386,65 @@ test_notifications(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(payload, ==, "barrier");
 }
 
+/* A queued job of a key that was to run later runs now; one whose time has
+ * passed keeps its place, and one that runs is left as it is. */
+static void
+test_bring_forward(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisDbListener) listener = NULL;
+	g_autoptr(AxisJobClaim) c = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 later;
+	gint64 other;
+	gint64 passed;
+	gint64 moved = -1;
+
+	if (fx->db == NULL)
+		return;
+
+	later = enqueue_full(fx->conn, "test.a", "q", 0, 3600000, "turn:a", 1, NULL);
+	other = enqueue_full(fx->conn, "test.a", "q", 0, 3600000, "turn:b", 1, NULL);
+	g_assert_null(claim(fx, "q"));
+	listener = axis_db_listener_new(fx->pool, AXIS_JOB_CHANNEL, -1, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_job_bring_forward(fx->conn, "turn:a", &moved, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(moved, ==, later);
+	assert_column(fx, later, "state = 'queued' AND run_at <= now()", "true");
+	assert_column(fx, other, "run_at > now() + interval '30 minutes'", "true");
+	/* (Workers wait for this.) */
+	assert_event(listener, "state", later, "queued");
+	c = claim(fx, "q");
+	g_assert_nonnull(c);
+	g_assert_cmpint(c->id, ==, later);
+
+	/* It runs: nothing of it changes. */
+	before = axis_test_db_query(fx->db, "SELECT concat(state, run_at) FROM job WHERE dedupe_key = 'turn:a'");
+	g_assert_true(axis_job_bring_forward(fx->conn, "turn:a", &moved, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(moved, ==, 0);
+	after = axis_test_db_query(fx->db, "SELECT concat(state, run_at) FROM job WHERE dedupe_key = 'turn:a'");
+	g_assert_cmpstr(before, ==, after);
+
+	/* Its time has passed: it keeps it. */
+	passed = enqueue_full(fx->conn, "test.a", "q2", 0, 0, "turn:c", 1, NULL);
+	g_clear_pointer(&before, g_free);
+	g_clear_pointer(&after, g_free);
+	axis_test_db_exec(fx->db, "UPDATE job SET run_at = now() - interval '1 hour' WHERE dedupe_key = 'turn:c'");
+	before = axis_test_db_query(fx->db, "SELECT run_at FROM job WHERE dedupe_key = 'turn:c'");
+	g_assert_true(axis_job_bring_forward(fx->conn, "turn:c", &moved, &error));
+	g_assert_cmpint(moved, ==, 0);
+	after = axis_test_db_query(fx->db, "SELECT run_at FROM job WHERE dedupe_key = 'turn:c'");
+	g_assert_cmpstr(before, ==, after);
+	assert_column(fx, passed, "state", "queued");
+
+	/* No job of the key. */
+	g_assert_true(axis_job_bring_forward(fx->conn, "turn:none", NULL, &error));
+	g_assert_no_error(error);
+}
+
 #define ADD(path, func) \
 	g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -2439,6 +2498,7 @@ main(int argc, char **argv)
 	ADD("/job/lifecycle/person-dismiss", test_person_dismiss);
 	ADD("/job/lifecycle/move-to-kind-queues", test_move_to_kind_queues);
 	ADD("/job/lifecycle/notifications", test_notifications);
+	ADD("/job/lifecycle/bring-forward", test_bring_forward);
 
 	return g_test_run();
 }

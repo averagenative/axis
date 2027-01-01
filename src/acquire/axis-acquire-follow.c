@@ -286,7 +286,14 @@ remove_download(
 			text = g_steal_pointer(&left);
 		}
 	} else {
-		text = g_strdup_printf("The client could not remove it: %s", failure != NULL ? failure->message : "no reason");
+		/* Its client let go of it, and its folder, which is Axis's to remove,
+		 * waits for its disk: the download's record has that, and the words. */
+		if (info == NULL)
+			axis_downloads_get(self->downloads, download_id, &info, NULL);
+		text = info != NULL && info->protocol == AXIS_DOWNLOAD_SOULSEEK &&
+			g_strcmp0(info->folder_removal, "pending") == 0 && info->folder_removal_text != NULL ?
+			g_strdup(info->folder_removal_text) :
+			g_strdup_printf("The client could not remove it: %s", failure != NULL ? failure->message : "no reason");
 		if (report != NULL)
 			report->removal_failed++;
 		g_message("%s: download %" G_GINT64_FORMAT " could not be removed from its client: %s", self->info->module,
@@ -410,8 +417,8 @@ axis_acquire_handle_failure_full(
 			(live || g_strcmp0(download_state, "failed") == 0);
 	}
 	if (failure->block_reason != NULL)
-		ok = axis_acquire_store_block(self, conn, owner_id, name_key, hash, release, indexer, failure->block_reason,
-			failure->text, grab_id, user, error);
+		ok = axis_acquire_store_block_until(self, conn, owner_id, name_key, hash, release, indexer, failure->block_reason,
+			failure->text, grab_id, user, failure->block_until_us, error);
 	params[0] = grab_text;
 	params[1] = failure->close_reason;
 	params[2] = failure->text;
@@ -660,8 +667,61 @@ axis_acquire_prune_searches(
 	return TRUE;
 }
 
+gboolean
+axis_acquire_adopt_sent(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	gint64        grab_id,
+	gint64        title_id,
+	const gchar  *release_name,
+	gint64        claimed_us,
+	gint64       *download_id,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) download = NULL;
+	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
+	g_autofree gchar *title = axis_acquire_int_text(title_id);
+	g_autofree gchar *created = axis_acquire_int_text(claimed_us);
+	/* The downloads layer records a name cleaned (two spaces in a row are
+	 * one), and a peer's folder, unlike an indexer's release, comes as it is. */
+	g_autofree gchar *clean = self->info->sends_later != NULL ?
+		axis_download_text_clean(release_name, AXIS_DOWNLOAD_NAME_MAX_CHARS) : NULL;
+	/* An owner whose claims are sent later looks here before each is sent,
+	 * and the download of an earlier grab of the same release is not this
+	 * one's. */
+	g_autofree gchar *download_sql = axis_acquire_sql(self, self->info->sends_later != NULL ?
+		"SELECT id FROM download WHERE module = '%M' AND title_id = $1::bigint AND release_name = $2"
+		" AND created_at >= to_timestamp($3::bigint / 1000000.0) - interval '1 minute'"
+		" AND NOT EXISTS (SELECT 1 FROM %G x WHERE x.download_id = download.id) ORDER BY id LIMIT 1" :
+		"SELECT id FROM download WHERE module = '%M'"
+		" AND title_id = $1::bigint AND release_name = $2"
+		" AND created_at >= to_timestamp($3::bigint / 1000000.0) - interval '1 minute' ORDER BY id LIMIT 1");
+	g_autofree gchar *adopt_sql = axis_acquire_sql(self, "UPDATE %G SET download_id = $2::bigint, sent_at = now()"
+		" WHERE id = $1::bigint AND download_id IS NULL");
+	const gchar *params[3];
+
+	*download_id = 0;
+	params[0] = title;
+	params[1] = clean != NULL ? clean : release_name;
+	params[2] = created;
+	if (!axis_db_conn_exec(conn, download_sql, 3, params, &download, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(download) == 0)
+		return TRUE;
+	params[0] = grab;
+	params[1] = axis_db_result_get_text(download, 0, 0);
+	if (!axis_db_conn_exec(conn, adopt_sql, 2, params, NULL, error) ||
+	    !axis_acquire_eventf(self, conn, owner_id, NULL, "grabbed", NULL, 0, grab_id, error, "%s: the daemon "
+	        "stopped while it was being sent; the download that was sent is followed.", release_name))
+		return FALSE;
+	*download_id = row_int(download, 0, 0);
+	return TRUE;
+}
+
 /* A claim the daemon never handed over: adopt the download it sent, if
- * any (the downloads layer records before it sends), or close it. */
+ * any (the downloads layer records before it sends), or close it.  One that
+ * the module says waits for its turn, or that is being sent now, is left. */
 static gboolean
 settle_claim(
 	AxisAcquire              *self,
@@ -671,21 +731,16 @@ settle_claim(
 	GError                  **error
 ){
 	g_autoptr(AxisDbResult) grab = NULL;
-	g_autoptr(AxisDbResult) download = NULL;
 	g_autofree gchar *grab_text = axis_acquire_int_text(grab_id);
 	g_autofree gchar *grab_sql = axis_acquire_sql(self, "SELECT g.release_name, o.title_id, " US("g.created_at")
 		" FROM %G g JOIN %T o ON o.id = g.%O WHERE g.id = $1::bigint AND g.closed_at IS NULL"
 		" AND g.download_id IS NULL");
-	g_autofree gchar *download_sql = axis_acquire_sql(self, "SELECT id FROM download WHERE module = '%M'"
-		" AND title_id = $1::bigint AND release_name = $2"
-		" AND created_at >= to_timestamp($3::bigint / 1000000.0) - interval '1 minute' ORDER BY id LIMIT 1");
-	g_autofree gchar *adopt_sql = axis_acquire_sql(self, "UPDATE %G SET download_id = $2::bigint, sent_at = now()"
-		" WHERE id = $1::bigint AND download_id IS NULL");
 	g_autofree gchar *close_sql = axis_acquire_sql(self, "UPDATE %G SET closed_at = now(), close_reason = 'abandoned',"
 		" close_text = 'It was never handed to a download client (the daemon stopped while it was being sent).'"
 		" WHERE id = $1::bigint AND closed_at IS NULL");
-	const gchar *params[4];
+	const gchar *params[1];
 	gboolean found = FALSE;
+	gboolean waits = FALSE;
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 	gboolean ok;
 
@@ -696,22 +751,16 @@ settle_claim(
 		params[0] = grab_text;
 		ok = axis_db_conn_exec(conn, grab_sql, 1, params, &grab, error);
 	}
-	if (ok && found && axis_db_result_get_n_rows(grab) > 0) {
-		g_autofree gchar *title = axis_acquire_int_text(row_int(grab, 0, 1));
-		g_autofree gchar *created = axis_acquire_int_text(row_int(grab, 0, 2));
+	if (ok && found && axis_db_result_get_n_rows(grab) > 0 && self->info->claim_waits != NULL) {
+		waits = axis_acquire_is_sending(self, grab_id);
+		ok = waits || self->info->claim_waits(self->data, conn, grab_id, &waits, error);
+	}
+	if (ok && found && !waits && axis_db_result_get_n_rows(grab) > 0) {
+		gint64 download_id = 0;
 
-		params[0] = title;
-		params[1] = axis_db_result_get_text(grab, 0, 0);
-		params[2] = created;
-		ok = axis_db_conn_exec(conn, download_sql, 3, params, &download, error);
-		if (ok && axis_db_result_get_n_rows(download) > 0) {
-			params[0] = grab_text;
-			params[1] = axis_db_result_get_text(download, 0, 0);
-			ok = axis_db_conn_exec(conn, adopt_sql, 2, params, NULL, error) &&
-				axis_acquire_eventf(self, conn, owner_id, NULL, "grabbed", NULL, 0, grab_id, error, "%s: the daemon "
-					"stopped while it was being sent; the download that was sent is followed.",
-					axis_db_result_get_text(grab, 0, 0));
-		} else if (ok) {
+		ok = axis_acquire_adopt_sent(self, conn, owner_id, grab_id, row_int(grab, 0, 1),
+			axis_db_result_get_text(grab, 0, 0), row_int(grab, 0, 2), &download_id, error);
+		if (ok && download_id == 0) {
 			params[0] = grab_text;
 			ok = axis_db_conn_exec(conn, close_sql, 1, params, NULL, error) &&
 				axis_acquire_eventf(self, conn, owner_id, NULL, "not_sent", NULL, 0, grab_id, error, "%s was never "
@@ -733,23 +782,34 @@ settle_claims(
 	AxisAcquireFollowReport  *report,
 	GError                  **error
 ){
-	g_autoptr(AxisDbResult) claims = NULL;
 	g_autofree gchar *after = axis_acquire_int_text(AXIS_ACQUIRE_CLAIM_STALE_S);
+	gint64 last = 0;
+	guint n;
 	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O FROM %G g WHERE g.closed_at IS NULL"
 		" AND g.download_id IS NULL AND (g.created_at < now() - $1::integer * interval '1 second'"
 		"  OR g.created_at > now() + $1::integer * interval '1 second')"
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = %K AND j.state = 'running')"
-		" ORDER BY g.id LIMIT 100");
-	const gchar *params[1];
-	guint i;
+		" AND g.id > $2::bigint ORDER BY g.id LIMIT 100");
 
-	params[0] = after;
-	if (!axis_db_pool_exec(self->pool, sql, 1, params, &claims, error))
-		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(claims); i++) {
-		if (!settle_claim(self, row_int(claims, i, 1), row_int(claims, i, 0), report, error))
+	/* One page; for an owner whose claims may wait, every page, so that the
+	 * ones that wait keep none from being settled. */
+	do {
+		g_autoptr(AxisDbResult) claims = NULL;
+		g_autofree gchar *from = axis_acquire_int_text(last);
+		const gchar *params[2];
+		guint i;
+
+		params[0] = after;
+		params[1] = from;
+		if (!axis_db_pool_exec(self->pool, sql, 2, params, &claims, error))
 			return FALSE;
-	}
+		n = axis_db_result_get_n_rows(claims);
+		for (i = 0; i < n; i++) {
+			last = row_int(claims, i, 0);
+			if (!settle_claim(self, row_int(claims, i, 1), last, report, error))
+				return FALSE;
+		}
+	} while (n == 100 && self->info->claim_waits != NULL);
 	return TRUE;
 }
 
@@ -761,29 +821,92 @@ when_text(gint64 us)
 	return when != NULL ? g_date_time_format(when, "%Y-%m-%d %H:%M UTC") : g_strdup("an unknown time");
 }
 
+/* What the module says the failure of @row means, put over the shared rules'
+ * @failure; *@not_yet: nothing is done with it now.  A module with no answer
+ * changes nothing. */
 static gboolean
-handle_problems(
+ask_own_failure(
+	AxisAcquire         *self,
+	AxisDbResult        *rows,
+	guint                row,
+	const gchar         *message,
+	AxisAcquireFailure  *failure,
+	gboolean            *not_yet,
+	GError             **error
+){
+	AxisAcquireProblem problem;
+	AxisAcquireOwnFailure own;
+
+	*not_yet = FALSE;
+	if (self->info->own_failure == NULL)
+		return TRUE;
+	memset(&problem, 0, sizeof(problem));
+	memset(&own, 0, sizeof(own));
+	problem.grab_id = row_int(rows, row, 0);
+	problem.owner_id = row_int(rows, row, 1);
+	problem.state = axis_db_result_get_text(rows, row, 2);
+	problem.download_id = row_int(rows, row, 8);
+	axis_db_result_get_boolean(rows, row, 10, &problem.not_sent);
+	problem.message = message;
+	if (!axis_download_protocol_from_string(axis_db_result_get_text(rows, row, 9), &problem.protocol))
+		return TRUE;
+	if (!self->info->own_failure(self->data, &problem, &own, error)) {
+		g_free(own.text);
+		return FALSE;
+	}
+	*not_yet = own.answer == AXIS_ACQUIRE_ANSWER_NOT_YET;
+	if (own.answer == AXIS_ACQUIRE_ANSWER_GIVEN) {
+		failure->block_reason = !own.block ? NULL : own.reason != NULL ? own.reason : failure->block_reason != NULL ?
+			failure->block_reason : "failed";
+		failure->block_until_us = own.block ? own.until_us : 0;
+		failure->retry = own.retry;
+		if (own.text != NULL) {
+			g_free(failure->text);
+			failure->text = g_steal_pointer(&own.text);
+		}
+	}
+	g_free(own.text);
+	return TRUE;
+}
+
+#define PROBLEMS_PAGE 200
+
+/* One page of the grabs whose download will not arrive, from the grab after
+ * *@last on; *@n how many it held. */
+static gboolean
+handle_problems_page(
 	AxisAcquire              *self,
+	gint64                   *last,
+	guint                    *n,
 	AxisAcquireFollowReport  *report,
 	GError                  **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *from = axis_acquire_int_text(*last);
+	g_autofree gchar *page = axis_acquire_int_text(PROBLEMS_PAGE);
 	g_autofree gchar *give_up = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_give_up,
 		6 * 3600));
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, d.state, d.client_ref IS NOT NULL,"
+	/* (A Soulseek download has its reference before it is sent: whether slskd
+	 * was given it is another question, as it is for no other kind.) */
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, d.state,"
+		" d.client_ref IS NOT NULL AND (d.protocol <> 'soulseek' OR d.sent_at IS NOT NULL),"
 		" d.message, d.client_name, " US("coalesce(d.progress_at, d.sent_at, d.created_at)") ","
-		" d.protocol = 'youtube' OR coalesce(d.failure = 'source', false) FROM %G g"
+		" d.protocol = 'youtube' OR coalesce(d.failure = 'source', false), d.id, d.protocol,"
+		" d.state = 'failed' AND d.sent_at IS NULL FROM %G g"
 		" JOIN download d ON d.id = g.download_id"
 		" WHERE g.closed_at IS NULL AND g.completed_at IS NULL"
 		" AND (d.state IN ('failed', 'gone', 'removed') OR (d.state IN " LIVE_STATES " AND d.stalled"
 		"  AND coalesce(d.progress_at, d.sent_at, d.created_at) < now() - $1::integer * interval '1 second'))"
-		" ORDER BY g.id LIMIT 200");
-	const gchar *params[1];
+		" AND g.id > $2::bigint ORDER BY g.id LIMIT $3::integer");
+	const gchar *params[3];
 	guint i;
 
 	params[0] = give_up;
-	if (!axis_db_pool_exec(self->pool, sql, 1, params, &rows, error))
+	params[1] = from;
+	params[2] = page;
+	if (!axis_db_pool_exec(self->pool, sql, 3, params, &rows, error))
 		return FALSE;
+	*n = axis_db_result_get_n_rows(rows);
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *state = axis_db_result_get_text(rows, i, 2);
 		/* In Axis's plain words, as the downloads layer records them now; a
@@ -795,8 +918,10 @@ handle_problems(
 		gboolean has_ref = FALSE;
 		gboolean handled = FALSE;
 		gboolean not_its_fault = FALSE;
+		gboolean not_yet = FALSE;
 		gboolean ok;
 
+		*last = row_int(rows, i, 0);
 		if (client == NULL)
 			client = "the download client";
 		axis_db_result_get_boolean(rows, i, 3, &has_ref);
@@ -844,12 +969,32 @@ handle_problems(
 		 * Neither goes on a blocklist. */
 		if (not_its_fault)
 			failure.block_reason = NULL;
-		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, FALSE,
-			&handled, report, error);
+		ok = ask_own_failure(self, rows, i, message, &failure, &not_yet, error);
+		if (ok && !not_yet)
+			ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, FALSE,
+				&handled, report, error);
 		g_free(failure.text);
 		if (!ok)
 			return FALSE;
 	}
+	return TRUE;
+}
+
+static gboolean
+handle_problems(
+	AxisAcquire              *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+){
+	gint64 last = 0;
+	guint n = 0;
+
+	/* One page; for a module that may say "not yet", every page, so that the
+	 * ones it leaves keep none from being dealt with. */
+	do {
+		if (!handle_problems_page(self, &last, &n, report, error))
+			return FALSE;
+	} while (n == PROBLEMS_PAGE && self->info->own_failure != NULL);
 	return TRUE;
 }
 

@@ -52,6 +52,8 @@ struct _AxisAcquire
 	/* The blocklist entries of Deluge's Label plugin were taken off
 	 * (lift_setup_blocks(), once a run). */
 	gboolean                    setup_blocks_lifted;	/* (hook_lock) */
+	/* The claimed grabs being sent now (gint64 *): axis_acquire_send_claimed(). */
+	GHashTable                 *sending;	/* (hook_lock) */
 };
 
 /* An SQL statement with the module's table and column names put in:
@@ -99,6 +101,8 @@ axis_acquire_candidate_from_row(
  *   that refused its secret is not counted)
  * @direct: the module has a direct source that is on, whose files the
  *   built-in client fetches; no configured client, and never counted as one
+ * @soulseek: as @usenet, for an owner that takes Soulseek's releases
+ *   (takes_soulseek); %FALSE for every other, whatever clients there are
  *
  * What a release of each protocol can be sent to now.
  */
@@ -107,6 +111,7 @@ typedef struct
 	gboolean usenet;
 	gboolean torrent;
 	gboolean direct;
+	gboolean soulseek;
 } AxisAcquireClients;
 
 gboolean
@@ -121,6 +126,30 @@ gboolean
 axis_acquire_clients_take(
 	const AxisAcquireClients *clients,
 	AxisDownloadProtocol      protocol
+);
+
+/* Whether axis_acquire_send_claimed() is sending @grab_id now. */
+gboolean
+axis_acquire_is_sending(
+	AxisAcquire *self,
+	gint64       grab_id
+);
+
+/* The download that a claim of @owner_id led to although its grab does not
+ * say so (the daemon stopped in between: the downloads layer records before
+ * it sends), adopted by the grab and written in the history, on @conn with
+ * the owner's row locked.  *@download_id: 0 when there is none. */
+gboolean
+axis_acquire_adopt_sent(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	gint64        grab_id,
+	gint64        title_id,
+	const gchar  *release_name,
+	gint64        claimed_us,
+	gint64       *download_id,
+	GError      **error
 );
 
 /* The module's hand_preview() into @preview, then whether the release is

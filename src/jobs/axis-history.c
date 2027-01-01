@@ -247,6 +247,21 @@ static const gchar book_grabs_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* The entries of an album's blocklist that had an end and passed it (a failure
+ * of a Soulseek folder): they count for nothing, and no page shows them.  They
+ * go before the grabs, which an entry keeps.  One with no end is never looked
+ * at; a release that fails again gets its entry again. */
+static const gchar music_blocks_sql[] =
+	"WITH c AS MATERIALIZED (SELECT b.id, b.expires_at AS at FROM music_blocklist b"
+	" WHERE b.expires_at IS NOT NULL"
+	OLD_AND_AFTER("b.expires_at", "b.id")
+	" ORDER BY b.expires_at, b.id LIMIT $4::integer),"
+	" d AS (DELETE FROM music_blocklist b WHERE b.id = ANY (ARRAY(SELECT c.id FROM c))"
+	/* (Given a later end, or none, by a person say, since it was read.) */
+	" AND b.expires_at < now() - $1::bigint * interval '1 second'"
+	" RETURNING 1)"
+	RESULT;
+
 /* An album's grabs, by the films' rules. */
 static const gchar music_grabs_sql[] =
 	"WITH c AS MATERIALIZED (SELECT g.id, g.closed_at AS at FROM music_grab g"
@@ -322,6 +337,7 @@ static const Part parts[AXIS_HISTORY_N_PARTS] = {
 	{ "series_grab", series_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "movie_grab", movie_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "book_grab", book_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
+	{ "music_blocklist", music_blocks_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
 	{ "music_grab", music_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
 	{ "book_send", book_sends_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
@@ -419,6 +435,7 @@ keep_of(
 	case AXIS_HISTORY_SERIES_GRABS:
 	case AXIS_HISTORY_MOVIE_GRABS:
 	case AXIS_HISTORY_BOOK_GRABS:
+	case AXIS_HISTORY_MUSIC_BLOCKS:
 	case AXIS_HISTORY_MUSIC_GRABS:
 		return keep->grabs_s;
 	case AXIS_HISTORY_DOWNLOADS:

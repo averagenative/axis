@@ -1165,6 +1165,36 @@ axis_job_cancel(
 	return TRUE;
 }
 
+/* A queued job's time set to now when it lies later. */
+static const gchar bring_forward_sql[] =
+	"WITH b AS ("
+	" UPDATE job SET run_at = now() WHERE dedupe_key = $1 AND state = 'queued' AND run_at > now()"
+	" RETURNING " EVENT_COLUMNS
+	")"
+	" SELECT id, " NOTIFY("state", "b", "NULL::text") " FROM b";
+
+gboolean
+axis_job_bring_forward(
+	AxisDbConn   *conn,
+	const gchar  *dedupe_key,
+	gint64       *id,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+
+	g_return_val_if_fail(conn != NULL && dedupe_key != NULL, FALSE);
+
+	if (id != NULL)
+		*id = 0;
+	params[0] = dedupe_key;
+	if (!axis_db_conn_exec(conn, bring_forward_sql, G_N_ELEMENTS(params), params, &result, error))
+		return FALSE;
+	if (id != NULL && axis_db_result_get_n_rows(result) == 1)
+		axis_db_result_get_int64(result, 0, 0, id);
+	return TRUE;
+}
+
 /* The live job of @id's key, or 0, after a retry broke the key's index. */
 static gboolean
 live_of(

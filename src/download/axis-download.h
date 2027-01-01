@@ -89,6 +89,18 @@ G_BEGIN_DECLS
  * may still be taking the release in. */
 #define AXIS_DOWNLOAD_RECONCILE_AFTER_S  30
 
+/* A kind with AxisDownloadKindInfo.quick_polls: how often its client is asked
+ * while it does not answer and has downloads in progress, and for how long at
+ * most, before the usual intervals hold again. */
+#define AXIS_DOWNLOAD_QUICK_POLL_S       2
+#define AXIS_DOWNLOAD_QUICK_POLLS_FOR_S  600
+
+/* A download's folder that Axis removes itself (AxisDownloadKindInfo.folder_name)
+ * and could not: for how long it is tried again before it is left where it is,
+ * and how many are tried in one hour's cleanup. */
+#define AXIS_DOWNLOAD_FOLDER_TRIES_S     (30 * 86400)
+#define AXIS_DOWNLOAD_FOLDER_BATCH       100
+
 /* At most this many clients can be configured. */
 #define AXIS_DOWNLOAD_MAX_CLIENTS        32
 
@@ -260,6 +272,9 @@ axis_download_path_map_info_free(AxisDownloadPathMapInfo *map);
  * @partial_since_us: since when (real time) the client's list of Axis's
  *   downloads has not been whole, as this process polled it; 0 when it has
  *   been whole (or not polled yet)
+ * @downloads_folder: (nullable): the client's folder of finished downloads,
+ *   as the client itself sees it (absolute), for a kind that cannot be asked
+ *   for it (AxisDownloadKindInfo.folder_name); %NULL for every other
  */
 typedef struct
 {
@@ -289,6 +304,7 @@ typedef struct
 	gchar                   *username;
 	guint                    n_leftovers;
 	gint64                   partial_since_us;
+	gchar                   *downloads_folder;
 } AxisDownloadClientInfo;
 
 void
@@ -477,7 +493,9 @@ axis_downloads_own_place(
  *   takes @protocol
  * @protocol: what the release is
  * @file: (nullable): the .nzb or .torrent, at most
- *   %AXIS_DOWNLOAD_MAX_RELEASE_BYTES; uploaded unchanged
+ *   %AXIS_DOWNLOAD_MAX_RELEASE_BYTES; uploaded unchanged.  For
+ *   %AXIS_DOWNLOAD_SOULSEEK, Axis's own description of the folder, which that
+ *   client's kind reads
  * @magnet: (nullable): a magnet link, instead of a file (torrents)
  * @release_name: the release's name
  * @title_id: the stored title it is for (meta_title), or 0
@@ -554,6 +572,15 @@ axis_downloads_add(
  * (folder_removal "left").  A place that is not known to be one of those
  * (the client does not answer or list it, no path mapping reaches it) is
  * removed with its data, as asked.  A Usenet job is never looked at.
+ *
+ * A download whose folder Axis removes itself (AxisDownloadKindInfo.folder_name)
+ * is recorded as removed, or gone, once its client let go of it.  When its
+ * folder could not be removed then (its disk is away or read-only), this fails
+ * with %AXIS_DOWNLOAD_ERROR_FAILED and the folder is recorded as still to go
+ * (folder_removal pending, with the reason): asked again with @delete_data, and
+ * by axis_downloads_retry_folders(), the folder alone is removed.  A download
+ * whose identifier another one has at the client now is refused with
+ * %AXIS_DOWNLOAD_ERROR_INVALID: its removal would take the other.
  */
 gboolean
 axis_downloads_remove(
@@ -706,15 +733,58 @@ axis_downloads_remove_imported(
 	GError        **error
 );
 
+/**
+ * AxisDownloadFolderEnd:
+ * @AXIS_DOWNLOAD_FOLDER_NOT_AXIS: its client deletes the files itself
+ * @AXIS_DOWNLOAD_FOLDER_DELETED: Axis deleted it
+ * @AXIS_DOWNLOAD_FOLDER_ABSENT: it was not there
+ * @AXIS_DOWNLOAD_FOLDER_LEFT: Axis leaves it where it is
+ * @AXIS_DOWNLOAD_FOLDER_WAITS: it could not be deleted yet, and is tried again
+ *
+ * What became of a download's folder that is Axis's to remove
+ * (AxisDownloadKindInfo.folder_name).
+ */
+typedef enum
+{
+	AXIS_DOWNLOAD_FOLDER_NOT_AXIS = 0,
+	AXIS_DOWNLOAD_FOLDER_DELETED,
+	AXIS_DOWNLOAD_FOLDER_ABSENT,
+	AXIS_DOWNLOAD_FOLDER_LEFT,
+	AXIS_DOWNLOAD_FOLDER_WAITS
+} AxisDownloadFolderEnd;
+
 /* axis_downloads_remove_imported(), telling what the place rule did: *@left
  * as axis_downloads_remove_full()'s (nothing is recorded on the download,
- * which stays imported: its import says it). */
+ * which stays imported: its import says it).  *@folder: (out) (optional): what
+ * became of a folder that is Axis's to remove; *@left and it are also told with
+ * %AXIS_DOWNLOAD_ERROR_GONE, and %AXIS_DOWNLOAD_FOLDER_WAITS with the error of
+ * a folder that could not be removed yet. */
 gboolean
 axis_downloads_remove_imported_full(
+	AxisDownloads          *self,
+	gint64                  download_id,
+	gboolean                torrents,
+	gchar                 **left,
+	AxisDownloadFolderEnd  *folder,
+	GError                **error
+);
+
+/**
+ * axis_downloads_retry_folders:
+ * @deleted: (out) (optional): how many folders were deleted
+ *
+ * Tries again to remove the folders of downloads that were removed from a
+ * client that deletes no files, or gone from it, and whose folder could not be
+ * removed then: at most %AXIS_DOWNLOAD_FOLDER_BATCH of them, the longest
+ * untried first.  One that still cannot be removed
+ * %AXIS_DOWNLOAD_FOLDER_TRIES_S after the first try is left where it is, and
+ * its download says so.  No client is asked anything.  Fails only for a
+ * database error.
+ */
+gboolean
+axis_downloads_retry_folders(
 	AxisDownloads  *self,
-	gint64          download_id,
-	gboolean        torrents,
-	gchar         **left,
+	guint          *deleted,
 	GError        **error
 );
 
@@ -1090,6 +1160,8 @@ axis_downloads_count_clients(
  *   it held an entry whose identifier Axis could not read): a record it did
  *   not show was neither counted as missing nor failed
  * @unseen: records the list did not show while it was not whole
+ * @silent: the client did not answer, and its kind asks for it to be asked
+ *   again soon (AxisDownloadKindInfo.quick_polls)
  * @held: records kept as they were because the client's entry for them
  *   could not be read but by its identifier (of Axis's category, or of one
  *   that could not be read); the other records were judged as ever.  A
@@ -1111,6 +1183,7 @@ typedef struct
 	gboolean partial;
 	guint    unseen;
 	guint    held;
+	gboolean silent;
 } AxisDownloadPollReport;
 
 /**

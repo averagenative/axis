@@ -324,7 +324,8 @@ typedef struct
  *   to an indexer's (traffic %AXIS_OUTBOUND_TRAFFIC_INDEXER, without a
  *   session), the first %AXIS_HTTP_REFUSAL_BYTES bytes of its body, so that a
  *   kind can tell one kind of refusal from another (SABnzbd's host-name check
- *   from a refused key; a site's browser challenge from a refusal).
+ *   from a refused key; a site's browser challenge from a refusal).  Of a 400
+ *   too for a session given axis_http_session_allow_rest().
  *   Untrusted text from the server: to be compared with, never put in a
  *   message.  %NULL for any other answer
  * @challenged: an answer that is not a 2xx came with Cloudflare's
@@ -967,7 +968,8 @@ axis_http_post_graphql(
  * @AXIS_HTTP_PURPOSE_READ: a media server or a metadata provider: GET only,
  *   no cookies, exactly as axis_http_get()
  * @AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT: a download client an administrator
- *   configured: GET and POST to its own origin, its session cookies kept in
+ *   configured: GET and POST to its own origin (PUT and DELETE too once
+ *   axis_http_session_allow_rest() was called), its session cookies kept in
  *   memory.  Only download/ makes such a session (a test checks that no
  *   other part of the daemon names this purpose).
  *
@@ -1016,6 +1018,14 @@ axis_http_session_add_secret(
 	AxisHttpSession *self,
 	const gchar     *secret
 );
+
+/* Lets a download client's session (%AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT, no
+ * other) send PUT and DELETE too, to its own origin and never followed on a
+ * redirect, and keeps the first bytes of a 400's body as those of a 403
+ * (AxisHttpResponse.refusal): for a client whose API has them (slskd's).  A
+ * session that was not given this sends GET and POST alone. */
+void
+axis_http_session_allow_rest(AxisHttpSession *self);
 
 /* Replaces the session's cancellable (%NULL for none): a session kept
  * between jobs takes each job's. */
@@ -1069,7 +1079,8 @@ axis_http_session_post(
  * axis_http_session_put:
  *
  * One PUT, as axis_http_session_post(), but only for a session of
- * %AXIS_HTTP_PURPOSE_PLUGIN: any other session fails with
+ * %AXIS_HTTP_PURPOSE_PLUGIN or a download client's that was given
+ * axis_http_session_allow_rest(): any other session fails with
  * %AXIS_HTTP_ERROR_CONFIG, sending nothing.  An answer that is a redirect of
  * any kind is never followed.
  *
@@ -1081,6 +1092,26 @@ axis_http_session_put(
 	const gchar         *path,
 	const gchar         *content_type,
 	GBytes              *request_body,
+	const gchar *const  *headers,
+	GBytes             **body,
+	AxisHttpResponse    *response,
+	GError             **error
+);
+
+/**
+ * axis_http_session_delete:
+ *
+ * One DELETE, with no body, as axis_http_session_post(), but only for a
+ * download client's session that was given axis_http_session_allow_rest():
+ * any other session fails with %AXIS_HTTP_ERROR_CONFIG, sending nothing.  An
+ * answer that is a redirect of any kind is never followed.
+ *
+ * Returns: %TRUE on a 2xx answer within the limits
+ */
+gboolean
+axis_http_session_delete(
+	AxisHttpSession     *self,
+	const gchar         *path,
 	const gchar *const  *headers,
 	GBytes             **body,
 	AxisHttpResponse    *response,

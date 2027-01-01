@@ -19,7 +19,8 @@
  * deleted unless an administrator chooses another time or 0:
  *
  *   history.keep_events     the events of movies and series (created_at)
- *   history.keep_grabs      grabs that are closed (closed_at)
+ *   history.keep_grabs      grabs that are closed (closed_at), and entries of
+ *                           an album's blocklist that had an end (expires_at)
  *   history.keep_downloads  downloads that ended (finished_at)
  *   history.keep_imports    imports that ended, imported or dismissed
  *                           (finished_at)
@@ -111,12 +112,13 @@ typedef enum
 	AXIS_HISTORY_SERIES_GRABS,
 	AXIS_HISTORY_MOVIE_GRABS,
 	AXIS_HISTORY_BOOK_GRABS,
+	AXIS_HISTORY_MUSIC_BLOCKS,
 	AXIS_HISTORY_MUSIC_GRABS,
 	AXIS_HISTORY_DOWNLOADS,
 	AXIS_HISTORY_BOOK_SENDS
 } AxisHistoryPart;
 
-#define AXIS_HISTORY_N_PARTS 11
+#define AXIS_HISTORY_N_PARTS 12
 
 /**
  * AxisHistoryKeep:

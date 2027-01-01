@@ -340,6 +340,7 @@ axis_acquire_free(AxisAcquire *self)
 	g_mutex_clear(&self->hook_lock);
 	if (self->removal_waits != NULL)
 		g_hash_table_unref(self->removal_waits);
+	g_clear_pointer(&self->sending, g_hash_table_unref);
 	g_free(self);
 }
 
@@ -931,7 +932,10 @@ axis_acquire_store_block_keys(
 	GError      **error
 ){
 	g_autofree gchar *id = axis_acquire_int_text(owner_id);
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT key, name_key, info_hash, reason, created_by, "
+	g_autofree gchar *sql = axis_acquire_sql(self, self->info->blocks_end ?
+		"SELECT key, name_key, info_hash, reason, created_by, " AXIS_ACQUIRE_US("created_at")
+		" FROM %B WHERE %O = $1::bigint AND (expires_at IS NULL OR expires_at > now()) ORDER BY id" :
+		"SELECT key, name_key, info_hash, reason, created_by, "
 		AXIS_ACQUIRE_US("created_at") " FROM %B WHERE %O = $1::bigint ORDER BY id");
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[1];
@@ -1030,6 +1034,39 @@ axis_acquire_block_words(
 	return g_strdup("it failed before");
 }
 
+/* The key of an entry for a release with no info-hash: a Soulseek folder's
+ * name key ("soulseek:" and a SHA-256) is one already. */
+static gchar *
+key_of_name(const gchar *name_key)
+{
+	static const gchar prefix[] = "soulseek:";
+	const gchar *hex = name_key != NULL && g_str_has_prefix(name_key, prefix) ? name_key + strlen(prefix) : NULL;
+
+	if (hex != NULL && strlen(hex) == 64 && strspn(hex, "0123456789abcdef") == 64)
+		return g_strdup(name_key);
+	return g_strdup_printf("name:%s", name_key);
+}
+
+/* One more entry, or a person's in place of a failure's.  @until_us, only for
+ * an owner whose table has expires_at: when it ends, 0 for never. */
+static gboolean
+store_block(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	const gchar  *name_key,
+	const gchar  *info_hash,
+	const gchar  *release_name,
+	const gchar  *indexer,
+	const gchar  *reason,
+	const gchar  *reason_text,
+	gint64        grab_id,
+	const gchar  *user,
+	gint64        until_us,
+	gboolean     *written,
+	GError      **error
+);
+
 gboolean
 axis_acquire_store_block(
 	AxisAcquire  *self,
@@ -1045,8 +1082,28 @@ axis_acquire_store_block(
 	const gchar  *user,
 	GError      **error
 ){
-	return axis_acquire_store_block_written(self, conn, owner_id, name_key, info_hash, release_name, indexer, reason,
-		reason_text, grab_id, user, NULL, error);
+	return store_block(self, conn, owner_id, name_key, info_hash, release_name, indexer, reason, reason_text, grab_id,
+		user, 0, NULL, error);
+}
+
+gboolean
+axis_acquire_store_block_until(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	const gchar  *name_key,
+	const gchar  *info_hash,
+	const gchar  *release_name,
+	const gchar  *indexer,
+	const gchar  *reason,
+	const gchar  *reason_text,
+	gint64        grab_id,
+	const gchar  *user,
+	gint64        until_us,
+	GError      **error
+){
+	return store_block(self, conn, owner_id, name_key, info_hash, release_name, indexer, reason, reason_text, grab_id,
+		user, until_us, NULL, error);
 }
 
 gboolean
@@ -1065,6 +1122,27 @@ axis_acquire_store_block_written(
 	gboolean     *written,
 	GError      **error
 ){
+	return store_block(self, conn, owner_id, name_key, info_hash, release_name, indexer, reason, reason_text, grab_id,
+		user, 0, written, error);
+}
+
+static gboolean
+store_block(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	const gchar  *name_key,
+	const gchar  *info_hash,
+	const gchar  *release_name,
+	const gchar  *indexer,
+	const gchar  *reason,
+	const gchar  *reason_text,
+	gint64        grab_id,
+	const gchar  *user,
+	gint64        until_us,
+	gboolean     *written,
+	GError      **error
+){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *owner = axis_acquire_int_text(owner_id);
 	g_autofree gchar *grab = grab_id > 0 ? axis_acquire_int_text(grab_id) : NULL;
@@ -1073,9 +1151,29 @@ axis_acquire_store_block_written(
 	g_autofree gchar *name = axis_acquire_text_cut(release_name, 300);
 	g_autofree gchar *why = axis_acquire_text_cut(reason_text, 1000);
 	g_autofree gchar *by = axis_acquire_text_cut(user, 200);
+	g_autofree gchar *until = until_us > 0 ? axis_acquire_int_text(until_us) : NULL;
+	gboolean person = g_strcmp0(reason, AXIS_ACQUIRE_BLOCK_PERSON) == 0;
+	gboolean ends = self->info->blocks_end;
 	/* Once; but a person's block takes the place of a failure's entry of the
-	 * same key: it says who, and it is matched from any indexer. */
-	g_autofree gchar *sql = axis_acquire_sql(self, g_strcmp0(reason, AXIS_ACQUIRE_BLOCK_PERSON) == 0 ?
+	 * same key: it says who, and it is matched from any indexer.  Where an
+	 * entry can have an end, one that lasts longer takes the place of one that
+	 * has an end, and a person's has none. */
+	g_autofree gchar *sql = axis_acquire_sql(self, ends ? (person ?
+		"INSERT INTO %B (%O, key, name_key, info_hash, release_name,"
+		" indexer, reason, reason_text, grab_id, created_by, expires_at) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7,"
+		" $8, $9::bigint, $10, to_timestamp($11::bigint / 1000000.0)) ON CONFLICT (%O, key) DO UPDATE SET"
+		" reason = EXCLUDED.reason,"
+		" reason_text = CASE WHEN %B.reason_text IS NULL THEN EXCLUDED.reason_text"
+		" ELSE left(EXCLUDED.reason_text || ' Before: ' || %B.reason_text, 1000) END,"
+		" created_by = EXCLUDED.created_by, created_at = now(), expires_at = NULL,"
+		" grab_id = coalesce(EXCLUDED.grab_id, %B.grab_id) WHERE %B.reason <> EXCLUDED.reason RETURNING 1" :
+		"INSERT INTO %B (%O, key, name_key, info_hash, release_name,"
+		" indexer, reason, reason_text, grab_id, created_by, expires_at) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7,"
+		" $8, $9::bigint, $10, to_timestamp($11::bigint / 1000000.0)) ON CONFLICT (%O, key) DO UPDATE SET"
+		" reason = EXCLUDED.reason, reason_text = EXCLUDED.reason_text, created_by = EXCLUDED.created_by,"
+		" created_at = now(), expires_at = EXCLUDED.expires_at, grab_id = coalesce(EXCLUDED.grab_id, %B.grab_id)"
+		" WHERE %B.expires_at IS NOT NULL AND (EXCLUDED.expires_at IS NULL OR EXCLUDED.expires_at > %B.expires_at)"
+		" RETURNING 1") : person ?
 		"INSERT INTO %B (%O, key, name_key, info_hash, release_name,"
 		" indexer, reason, reason_text, grab_id, created_by) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, $8,"
 		" $9::bigint, $10) ON CONFLICT (%O, key) DO UPDATE SET reason = EXCLUDED.reason,"
@@ -1086,11 +1184,13 @@ axis_acquire_store_block_written(
 		"INSERT INTO %B (%O, key, name_key, info_hash, release_name,"
 		" indexer, reason, reason_text, grab_id, created_by) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, $8,"
 		" $9::bigint, $10) ON CONFLICT (%O, key) DO NOTHING RETURNING 1");
-	const gchar *params[10];
+	const gchar *params[11];
 
+	/* (An end that the table cannot keep would be an entry for ever.) */
+	g_return_val_if_fail(until_us <= 0 || (ends && !person), FALSE);
 	if (hash != NULL && !axis_download_hash_valid(hash))
 		g_clear_pointer(&hash, g_free);
-	key = hash != NULL ? g_strdup_printf("hash:%s", hash) : g_strdup_printf("name:%s", name_key);
+	key = hash != NULL ? g_strdup_printf("hash:%s", hash) : key_of_name(name_key);
 	params[0] = owner;
 	params[1] = key;
 	params[2] = name_key;
@@ -1101,7 +1201,8 @@ axis_acquire_store_block_written(
 	params[7] = why;
 	params[8] = grab;
 	params[9] = by;
-	if (!axis_db_conn_exec(conn, sql, 10, params, &result, error))
+	params[10] = until;
+	if (!axis_db_conn_exec(conn, sql, ends ? 11 : 10, params, &result, error))
 		return FALSE;
 	if (written != NULL)
 		*written = axis_db_result_get_n_rows(result) > 0;
@@ -1145,7 +1246,10 @@ axis_acquire_store_blocklist(
 	GError      **error
 ){
 	g_autofree gchar *owner = axis_acquire_int_text(owner_id);
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT id, release_name, indexer, reason, reason_text, created_by, "
+	g_autofree gchar *sql = axis_acquire_sql(self, self->info->blocks_end ?
+		"SELECT id, release_name, indexer, reason, reason_text, created_by, " AXIS_ACQUIRE_US("created_at")
+		", info_hash FROM %B WHERE %O = $1::bigint AND (expires_at IS NULL OR expires_at > now()) ORDER BY id DESC" :
+		"SELECT id, release_name, indexer, reason, reason_text, created_by, "
 		AXIS_ACQUIRE_US("created_at") ", info_hash FROM %B WHERE %O = $1::bigint ORDER BY id DESC");
 	g_autoptr(AxisDbResult) rows = NULL;
 	const gchar *params[1];
@@ -1359,6 +1463,8 @@ axis_acquire_read_clients(
 			found->usenet = TRUE;
 		else if (kind->protocol == AXIS_DOWNLOAD_TORRENT)
 			found->torrent = TRUE;
+		else if (kind->protocol == AXIS_DOWNLOAD_SOULSEEK && self->info->takes_soulseek)
+			found->soulseek = TRUE;
 	}
 	/* The module's own sources, fetched from by Axis itself. */
 	if (self->info->sources != NULL && !self->info->sources->usable(self->data, &found->direct, error))
@@ -1378,6 +1484,8 @@ axis_acquire_clients_take(
 		return clients->torrent;
 	case AXIS_DOWNLOAD_DIRECT:
 		return clients->direct;
+	case AXIS_DOWNLOAD_SOULSEEK:
+		return clients->soulseek;
 	default:
 		return FALSE;
 	}
@@ -1390,7 +1498,8 @@ axis_acquire_kind_order_read(
 	const gchar          *text,
 	AxisAcquireKindOrder *order
 ){
-	static const AxisDownloadProtocol all[AXIS_ACQUIRE_N_KINDS] = {
+	/* (Not Soulseek: in an order only when it is named.) */
+	static const AxisDownloadProtocol all[] = {
 		AXIS_DOWNLOAD_USENET, AXIS_DOWNLOAD_TORRENT, AXIS_DOWNLOAD_DIRECT
 	};
 	g_auto(GStrv) parts = NULL;
@@ -1417,7 +1526,7 @@ axis_acquire_kind_order_read(
 		order->kinds[order->n++] = kind;
 	}
 	/* What it leaves out follows, in the order of @all. */
-	for (i = 0; i < AXIS_ACQUIRE_N_KINDS && order->n > 0; i++) {
+	for (i = 0; i < G_N_ELEMENTS(all) && order->n > 0; i++) {
 		gboolean named = FALSE;
 
 		for (k = 0; k < order->n; k++)
@@ -1437,7 +1546,7 @@ axis_acquire_kind_order_rank(
 
 	for (i = 0; i < order->n; i++) {
 		if (order->kinds[i] == protocol)
-			return AXIS_ACQUIRE_N_KINDS - i;
+			return order->n - i;
 	}
 	return 0;
 }

@@ -512,7 +512,9 @@ recent_row(
 			const gchar *text = info->folder_removal_text != NULL ? info->folder_removal_text :
 				g_strcmp0(info->folder_removal, "pending") == 0 ? "What the client kept of its files is looked at by "
 				"the hourly cleanup, and deleted where the rules allow it." : "";
-			g_autofree gchar *shown = g_strconcat(" Files left at the download client: ", text, NULL);
+			/* (A client that deletes no files: what Axis did with the folder.) */
+			g_autofree gchar *shown = g_strconcat(info->protocol == AXIS_DOWNLOAD_SOULSEEK ?
+				" Its folder at the download client: " : " Files left at the download client: ", text, NULL);
 
 			htmx_element_add_class(HTMX_ELEMENT(files), "range-detail");
 			ADD(files, axis_web_breakable(shown));
@@ -874,6 +876,12 @@ done_message(
 		{ "removed-left", FALSE, "The download was removed from its download client without its files. The download "
 			"client says they are in a library folder, so it was not asked to delete them: they were left where they "
 			"are. The download's line under \"Finished lately\" says where." },
+		{ "folder-waits", FALSE, "The download was removed from its download client, but its folder there could not be "
+			"deleted yet. Axis tries again every hour. The download's line under \"Finished lately\" says why." },
+		{ "folder-left", FALSE, "The download was removed from its download client, and Axis left its folder there where "
+			"it is. The download's line under \"Finished lately\" says why." },
+		{ "gone-folder", FALSE, "The client no longer had the download. What became of its folder there is in the "
+			"download's line under \"Finished lately\"." },
 		{ "gone", FALSE, "The client no longer had the download (something else removed it), so nothing was removed "
 			"or deleted there; it is recorded as gone." },
 		{ NULL, FALSE, NULL }
@@ -1063,6 +1071,9 @@ remove_run(
 		    axis_download_protocol_is_builtin(info->protocol))
 			delete_data = TRUE;
 		axis_downloads_remove_full(self->downloads, work->id, delete_data, &work->left, &work->error);
+		/* (Of a Soulseek download: what became of its folder, Axis's to delete.) */
+		if (work->error != NULL || work->left != NULL)
+			axis_downloads_get(self->downloads, work->id, &work->info, NULL);
 	}
 }
 
@@ -1099,6 +1110,9 @@ remove_page(
 			"waits for its import. A book that is in the library already stays there." :
 			info->protocol == AXIS_DOWNLOAD_USENET ?
 			"A Usenet download is usually removed with its files once they are in the library." :
+			info->protocol == AXIS_DOWNLOAD_SOULSEEK ?
+			"A Soulseek download is stopped at its client, which deletes no files: Axis deletes its folder itself when "
+			"you ask for that below. Songs that are in the library already stay there." :
 			"A torrent left in the client keeps seeding; removing its files stops that and deletes them at the "
 			"client."));
 	}
@@ -1134,7 +1148,25 @@ remove_done(
 	gpointer          data
 ){
 	RemoveWork *work = data;
+	gboolean folder = work->post && work->info != NULL && work->info->protocol == AXIS_DOWNLOAD_SOULSEEK &&
+		work->info->folder_removal != NULL;
 
+	if (folder && g_error_matches(work->error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED) &&
+	    strcmp(work->info->folder_removal, "pending") == 0) {
+		axis_web_storage_audit(request, "download %" G_GINT64_FORMAT " removed from its client; its folder could not be "
+			"deleted yet", work->id);
+		return axis_web_auth_redirect(request, "/downloads?done=folder-waits");
+	}
+	if (folder && g_error_matches(work->error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) {
+		axis_web_storage_audit(request, "download %" G_GINT64_FORMAT " was already gone from its client: %s", work->id,
+			work->info->folder_removal_text != NULL ? work->info->folder_removal_text : "");
+		return axis_web_auth_redirect(request, "/downloads?done=gone-folder");
+	}
+	if (folder && work->error == NULL && work->left != NULL) {
+		axis_web_storage_audit(request, "download %" G_GINT64_FORMAT " removed from its client, and its folder left",
+			work->id);
+		return axis_web_auth_redirect(request, "/downloads?done=folder-left");
+	}
 	if (g_error_matches(work->error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND))
 		return axis_web_error_respond(request, 404, "Not found", "There is no such download, or Axis did not add it.");
 	if (work->post && g_error_matches(work->error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) {
