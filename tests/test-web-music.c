@@ -15656,6 +15656,39 @@ soulseek_end(Soulseek *s)
 	g_free(s);
 }
 
+/* A person's yes to the account of the slskd that is chosen now, as the page gives
+ * it: read first, then confirmed as it was read. */
+static gboolean
+confirm_account(
+	AxisMusic  *music,
+	GError    **error
+){
+	g_autoptr(AxisMusicSoulseek) shown = NULL;
+	gboolean confirmed = FALSE;
+
+	return axis_music_soulseek_get(music, &shown, error) &&
+		axis_music_soulseek_confirm_account(music, shown, "root", &confirmed, error) && confirmed;
+}
+
+/* The form of the account's page as it is now: the account @account of the slskd
+ * that the page names. */
+static gchar *
+account_form(
+	Fixture     *fx,
+	const gchar *account
+){
+	AxisTestReply reply = get_as(fx, fx->admin, SOULSEEK_BASE "/account");
+	g_auto(GStrv) parts = g_strsplit(reply.body, "name=\"slskd\"", 2);
+	const gchar *value = g_strv_length(parts) == 2 ? strstr(parts[1], "value=\"") : NULL;
+	g_autofree gchar *digest = NULL;
+
+	g_assert_nonnull(value);
+	digest = g_strndup(value + strlen("value=\""), 64);
+	g_assert_cmpuint(strspn(digest, "0123456789abcdef"), ==, 64);
+	axis_test_reply_clear(&reply);
+	return g_strdup_printf("account=%s&slskd=%s", account, digest);
+}
+
 /* Switched on, chosen and confirmed, as the pages do it. */
 static void
 soulseek_ready(
@@ -15665,7 +15698,7 @@ soulseek_ready(
 	g_autoptr(GError) error = NULL;
 
 	g_assert_true(axis_music_soulseek_choose_client(fx->music, s->client_id, &error));
-	g_assert_true(axis_music_soulseek_confirm_account(fx->music, "root", &error));
+	g_assert_true(confirm_account(fx->music, &error));
 	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_SOULSEEK, "true", &error));
 	g_assert_no_error(error);
 }
@@ -15841,10 +15874,9 @@ static void
 test_soulseek_account_page(Fixture *fx, gconstpointer data)
 {
 	Soulseek *s = soulseek_begin(fx, TRUE);
-	g_autofree gchar *form = g_strdup_printf("account=" AXIS_TEST_SLSKD_ACCOUNT "&client=%" G_GINT64_FORMAT, s->client_id);
-	g_autofree gchar *other = g_strdup_printf("account=another-account&client=%" G_GINT64_FORMAT, s->client_id);
-	g_autofree gchar *elsewhere = g_strdup_printf("account=" AXIS_TEST_SLSKD_ACCOUNT "&client=%" G_GINT64_FORMAT,
-		s->client_id + 1);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *elsewhere = NULL;
 	g_autoptr(GError) error = NULL;
 	AxisTestReply reply = page_of(fx, SOULSEEK_BASE "/account", 200);
 
@@ -15864,6 +15896,10 @@ test_soulseek_account_page(Fixture *fx, gconstpointer data)
 	s->slskd->logged_in = TRUE;
 	reply = page_of(fx, SOULSEEK_BASE "/account", 200);
 	save_page("soulseek-account.html", reply.body);
+	form = account_form(fx, AXIS_TEST_SLSKD_ACCOUNT);
+	other = account_form(fx, "another-account");
+	elsewhere = g_strdup(form);
+	elsewhere[strlen(elsewhere) - 1] = g_str_has_suffix(form, "0") ? '1' : '0';
 	assert_contains(reply.body, AXIS_TEST_SLSKD_ACCOUNT "</bdi><span>, the account that your slskd is logged in with. Other people "
 		"see this name.");
 	assert_contains(reply.body, "you lose it for your own use too, with any privileges you bought.");
@@ -15877,12 +15913,17 @@ test_soulseek_account_page(Fixture *fx, gconstpointer data)
 	/* Another name, or another slskd, than the page showed; no token; a viewer. */
 	reply = post_as(fx, fx->admin, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", other);
 	g_assert_cmpuint(reply.status, ==, 409);
-	assert_contains(reply.body, "changed since this page was drawn, so nothing was confirmed.");
+	assert_contains(reply.body, "changed since this page was drawn, so nothing was confirmed. This is the account now.");
+	assert_contains(reply.body, ">Use this account<");
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", elsewhere);
 	g_assert_cmpuint(reply.status, ==, 409);
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", NULL);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", "account=" AXIS_TEST_SLSKD_ACCOUNT
+		"&slskd=%FF");
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, NULL, SOULSEEK_BASE "/account", form);
@@ -16065,8 +16106,7 @@ test_soulseek_one_notice(Fixture *fx, gconstpointer data)
 	s->slskd->logged_in = TRUE;
 	/* Nor does confirming the account end a stop, or switch anything on. */
 	{
-		g_autofree gchar *account = g_strdup_printf("account=" AXIS_TEST_SLSKD_ACCOUNT "&client=%" G_GINT64_FORMAT,
-			s->client_id);
+		g_autofree gchar *account = account_form(fx, AXIS_TEST_SLSKD_ACCOUNT);
 
 		post_goes(fx, SOULSEEK_BASE "/account", SOULSEEK_BASE "/account", account, SOULSEEK_BASE "/stop");
 		g_assert_false(soulseek_on(fx));
@@ -16132,7 +16172,7 @@ test_soulseek_allow_again(Fixture *fx, gconstpointer data)
 	save_page("soulseek-allow.html", reply.body);
 	assert_contains(reply.body, "banned your account on ");
 	assert_contains(reply.body, "and may ban it again.");
-	assert_contains(reply.body, "&amp;mock peer again?");
+	assert_contains(reply.body, "&amp;mock peer</bdi><span>&quot;</span><span> again?");
 	assert_lacks(reply.body, "\342\200\256");
 	assert_lacks(reply.body, "<b onclick");
 	assert_lacks(reply.body, "<script>alert");
@@ -16419,6 +16459,419 @@ test_soulseek_guide_words(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── Tritone's review of pull request 290 ───────────────────────── */
+
+typedef struct
+{
+	Fixture  *fx;
+	Soulseek *s;
+	gint64    second;
+	gint      held;
+	const gchar *change;	/* (nullable) instead */
+} SoulseekRace;
+
+/* Holds slskd's answers, and chooses another slskd meanwhile, as a second
+ * administrator does on the card, or changes this one's address, path or key. */
+static gpointer
+choose_other(gpointer data)
+{
+	SoulseekRace *race = data;
+	g_autoptr(GError) error = NULL;
+
+	axis_test_slskd_lock(race->s->slskd);
+	g_atomic_int_set(&race->held, 1);
+	g_usleep(G_USEC_PER_SEC * 7 / 10);
+	if (race->change != NULL)
+		g_assert_cmpint(query_int(race->fx, race->change), ==, 1);
+	else
+		g_assert_true(axis_music_soulseek_choose_client(race->fx->music, race->second, &error));
+	g_assert_no_error(error);
+	axis_test_slskd_unlock(race->s->slskd);
+	return NULL;
+}
+
+/* Another slskd is chosen while the account of the first is being confirmed: the
+ * second's account was never shown to anyone.  @data: a statement that changes
+ * the first instead. */
+static void
+test_soulseek_confirm_other(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	g_autofree gchar *folder = g_build_filename(fx->disk, "slskd2", NULL);
+	AxisTestSlskd *other;
+	AxisDownloadClientSpec spec;
+	SoulseekRace race = { fx, s, 0, 0, data };
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *row = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	GThread *thread;
+
+	axis_test_storage_mkdir(folder);
+	other = axis_test_slskd_new(SOULSEEK_KEY, folder);
+	other->logged_in = TRUE;
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Another slskd";
+	spec.kind = AXIS_DOWNLOAD_SLSKD_NAME;
+	spec.address = other->base;
+	spec.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
+	spec.enabled = TRUE;
+	spec.secret = SOULSEEK_KEY;
+	spec.downloads_folder = "/app/downloads";
+	g_assert_true(axis_downloads_save_client(fx->downloads, 0, &spec, &race.second, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_soulseek_choose_client(fx->music, s->client_id, &error));
+	reply = page_of(fx, SOULSEEK_BASE "/account", 200);
+	token = axis_test_web_csrf_token(reply.body);
+	axis_test_reply_clear(&reply);
+	escaped = g_uri_escape_string(token, NULL, TRUE);
+	shown = account_form(fx, AXIS_TEST_SLSKD_ACCOUNT);
+	form = g_strdup_printf("_csrf=%s&%s", escaped, shown);
+	thread = g_thread_new("choose", choose_other, &race);
+	while (!g_atomic_int_get(&race.held))
+		g_usleep(1000);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", SOULSEEK_BASE "/account", fx->admin, NULL, form);
+	g_thread_join(thread);
+	row = axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', 'client', client_id, 'confirmed', account_confirmed_client) FROM"
+		" music_soulseek_source");
+	g_test_message("the page showed the account of client %" G_GINT64_FORMAT "; now %s; answer %u; switched on: %d; calls to the"
+		" second slskd: %u", s->client_id, row, reply.status, soulseek_on(fx), other->calls->len);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "changed since this page was drawn, so nothing was confirmed.");
+	g_assert_false(soulseek_on(fx));
+	axis_test_reply_clear(&reply);
+	assert_nothing_asked(s);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE account_confirmed_at IS NULL"), ==, 1);
+	axis_test_slskd_free(other);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_soulseek_source WHERE account_confirmed_client = client_id"), ==, 0);
+	soulseek_end(s);
+}
+
+/* What is no digest at all. */
+static void
+test_soulseek_allow_strange(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bytes[] = { "%FF", "%00", "%27", "A" };
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	guint worst = 0;
+	guint i;
+
+	(void)data;
+	g_log_set_always_fatal(G_LOG_FATAL_MASK);
+	soulseek_ready(fx, s);
+	for (i = 0; i < G_N_ELEMENTS(bytes); i++) {
+		GString *path = g_string_new(SOULSEEK_BASE "/allow?peer=");
+		AxisTestReply reply;
+		guint k;
+
+		for (k = 0; k < 64; k++)
+			g_string_append(path, bytes[i]);
+		reply = get_as(fx, fx->admin, path->str);
+		g_test_message("64 times %s: %u", bytes[i], reply.status);
+		worst = MAX(worst, reply.status);
+		axis_test_reply_clear(&reply);
+		g_string_free(path, TRUE);
+	}
+	g_assert_cmpuint(worst, ==, 404);
+	soulseek_end(s);
+}
+
+/* Limits that are none are refused, and nothing of the form is stored. */
+static void
+test_soulseek_limits(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad[] = { "hour=0", "hour=-1", "hour=21", "day=201", "fetches=99999999999999999999", "queue=abc",
+		"retry=", "hour=1e1", "day=%FF", "hour=%22%3E%3Cb%3E" };
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	guint i;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	before = axis_test_db_query(fx->t->db, "SELECT coalesce(string_agg(key || value::text, ' ' ORDER BY key), '') FROM setting");
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autofree gchar *form = g_strdup_printf("schedule=yes&client=%" G_GINT64_FORMAT "&%s", s->client_id, bad[i]);
+		AxisTestReply reply = post_as(fx, fx->admin, SOULSEEK_CARD, SOULSEEK_BASE, form);
+
+		g_test_message("%s: %u", bad[i], reply.status);
+		if (reply.status != 400)
+			g_test_fail();
+		assert_lacks(reply.body, "\"><b>");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_true(soulseek_on(fx));
+	now = axis_test_db_query(fx->t->db, "SELECT coalesce(string_agg(key || value::text, ' ' ORDER BY key), '') FROM setting");
+	g_assert_cmpstr(before, ==, now);
+	assert_nothing_asked(s);
+	soulseek_end(s);
+}
+
+/* A change of the client by its own form: the address, the base path, the key;
+ * an edit that leaves the key field empty is none. */
+static void
+test_soulseek_client_changed(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	g_autofree gchar *page = g_strdup_printf("/downloads/clients/%" G_GINT64_FORMAT, s->client_id);
+	g_autofree gchar *address = g_uri_escape_string(s->slskd->base, NULL, TRUE);
+	static const gchar *const changed[] = { "secret=", "secret=" SOULSEEK_KEY, "secret=&base_path=%2Felse",
+		"secret=another-made-up-key-77" };
+	static const gboolean keeps[] = { TRUE, FALSE, FALSE, FALSE };
+	guint i;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	for (i = 0; i < G_N_ELEMENTS(changed); i++) {
+		g_autofree gchar *form = g_strdup_printf("name=Made+up+slskd&address=%s&category=&downloads_folder=%%2Fapp%%2Fdownloads"
+			"&priority=normal&enabled=yes&%s", address, changed[i]);
+		g_autoptr(AxisMusicSoulseek) source = NULL;
+		AxisTestReply reply = post_as(fx, fx->admin, page, page, form);
+
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		g_assert_true(axis_music_soulseek_get(fx->music, &source, NULL));
+		g_test_message("%u: confirmed %d", i, source->confirmed);
+		g_assert_cmpint(source->confirmed, ==, keeps[i]);
+		g_assert_true(confirm_account(fx->music, NULL));
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM download_client_secret WHERE secret = 'another-made-up-key-77'"), ==, 1);
+	soulseek_end(s);
+}
+
+/* A folder that was grabbed waits for slskd: what the album's page says. */
+static void
+test_soulseek_waiting_folder(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *set;
+		const gchar *said;
+	} cases[] = {
+		{ "waits = NULL", "Axis asks Soulseek for one thing at a time." },
+		{ "waits = 'gap'", "Axis asks Soulseek for one thing at a time." },
+		{ "waits = 'busy', next_at = '2037-01-02 14:05Z'",
+		  "slskd is busy with other requests. Axis tries again at 2037-01-02 14:05:00 UTC." },
+		{ "waits = 'setup'", "slskd refused its API key or cannot take a download as it is set up; see its row in Download "
+		  "clients." },
+		{ "waits = 'failing'", "slskd failed the folders before it. Axis tries again at 2037-01-03 00:00:00 UTC." },
+		{ "waits = 'quiet'", "Axis waits 10 minutes after slskd&#39;s login came back or a stop was ended." },
+		{ "waits = 'logged_out'", "slskd is not logged in to Soulseek." },
+		{ "waits = 'no_answer'", "slskd does not answer." },
+		{ "waits = 'two_running'", "two other folders are downloading, which is the most at once." },
+		{ "waits = 'peer_busy'", "another folder of the same person is downloading." }
+	};
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	gint64 album = add_copperfen(fx);
+	g_autofree gchar *sql = g_strdup_printf("WITH g AS (INSERT INTO music_grab (album_id, release_name, protocol, name_key,"
+		" manual, grabbed_by) VALUES (%" G_GINT64_FORMAT ", E'<b>\"''&mock:Music\\\\<img src=x>', 'soulseek', 'soulseek:' ||"
+		" repeat('a', 64), true, 'root') RETURNING id, album_id), x AS (INSERT INTO music_soulseek_fetch (album_id, grab_id,"
+		" username, folder_key, person, state, format, waits, next_at) SELECT album_id, id, '<b>\"''&mock', 'soulseek:' ||"
+		" repeat('a', 64), true, 'queued', 'flac', 'busy', now() + interval '15 minutes' FROM g RETURNING 1) SELECT count(*)"
+		" FROM x", album);
+	g_autofree gchar *remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	g_assert_cmpint(query_int(fx, sql), ==, 1);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *set = g_strdup_printf("WITH u AS (UPDATE music_soulseek_fetch SET %s RETURNING 1), s AS (UPDATE"
+			" music_soulseek_source SET fetch_failures = 3, fetch_fault = CASE WHEN %u = 4 THEN 'failing' END, fetch_failing_until"
+			" = CASE WHEN %u = 4 THEN '2037-01-03 00:00Z'::timestamptz END) SELECT count(*) FROM u", cases[i].set, i, i);
+		g_autofree gchar *said = g_strdup_printf("is not downloading yet: %s", cases[i].said);
+		g_autofree gchar *name = g_strdup_printf("soulseek-waiting-%u.html", i);
+		g_auto(GStrv) card = NULL;
+
+		g_assert_cmpint(query_int(fx, set), ==, 1);
+		reply = album_page(fx, fx->admin, album);
+		save_page(name, reply.body);
+		assert_lacks(reply.body, "<b>");
+		assert_lacks(reply.body, "<img src=x");
+		card = g_strsplit(reply.body, "id=\"search\"", 2);
+		g_assert_cmpuint(g_strv_length(card), ==, 2);
+		/* Its state, and its Search card. */
+		assert_contains(card[0], "<span class=\"badge badge-note\">Waiting to download</span>");
+		assert_contains(card[0], said);
+		assert_contains(card[1], said);
+		assert_lacks(reply.body, ">Downloading<");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_true(axis_music_get(fx->music, album, &facts, NULL));
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_QUEUED);
+	axis_test_browse_album_listed(fx->music, album, AXIS_ALBUM_QUEUED);
+	reply = page_of(fx, remove, 200);
+	assert_contains(reply.body, "is not downloading yet, and Axis does not ask for it any more.");
+	assert_lacks(reply.body, "was sent already");
+	axis_test_reply_clear(&reply);
+	reply = page_of(fx, "/music?state=queued", 200);
+	assert_contains(reply.body, ">Waiting to download<");
+	assert_contains(reply.body, "Copperfen Nights");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM download"), ==, 0);
+
+	/* Once slskd is asked for it, and for a release of any other source, it is
+	 * downloading. */
+	g_assert_cmpint(query_int(fx, "WITH u AS (UPDATE music_soulseek_fetch SET state = 'sending', waits = NULL RETURNING 1)"
+		" SELECT count(*) FROM u"), ==, 1);
+	g_clear_pointer(&facts, axis_album_facts_free);
+	g_assert_true(axis_music_get(fx->music, album, &facts, NULL));
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_DOWNLOADING);
+	axis_test_browse_album_listed(fx->music, album, AXIS_ALBUM_DOWNLOADING);
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "Waiting to download");
+	assert_lacks(reply.body, "search-soulseek-folder");
+	axis_test_reply_clear(&reply);
+	soulseek_end(s);
+}
+
+/* The account's page when Search Soulseek is on, and slskd is not logged in. */
+static void
+test_soulseek_account_while_on(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	AxisTestReply reply;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	s->slskd->logged_in = FALSE;
+	reply = page_of(fx, SOULSEEK_BASE "/account", 200);
+	g_assert_true(soulseek_on(fx));
+	assert_lacks(reply.body, "Search Soulseek stays off");
+	assert_contains(reply.body, "Search Soulseek is on, and the account that was confirmed before still counts.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "WITH u AS (UPDATE music_soulseek_source SET account_confirmed_path = '/elsewhere'"
+		" RETURNING 1) SELECT count(*) FROM u"), ==, 1);
+	reply = page_of(fx, SOULSEEK_BASE "/account", 200);
+	assert_contains(reply.body, "Search Soulseek is on, and nothing is sent to Soulseek until an account is confirmed.");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_SOULSEEK, "false", NULL));
+	reply = page_of(fx, SOULSEEK_BASE "/account", 200);
+	assert_contains(reply.body, "Search Soulseek stays off, and nothing is sent to Soulseek.");
+	axis_test_reply_clear(&reply);
+	soulseek_end(s);
+}
+
+/* A stranger named as a word of Axis's. */
+static void
+test_soulseek_named_everyone(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "everyone", -1);
+	g_autofree gchar *page = g_strdup_printf(SOULSEEK_BASE "/allow?peer=%s", key);
+	g_autofree gchar *sql = g_strdup_printf("WITH u AS (INSERT INTO music_soulseek_use (kind, album_id, person, at, made)"
+		" VALUES ('fetch', %" G_GINT64_FORMAT ", true, now() - interval '5 minutes', true) RETURNING id, album_id), x AS"
+		" (INSERT INTO music_soulseek_fetch (album_id, use_id, username, folder_key, person, state, format, ended_at) SELECT"
+		" album_id, id, 'everyone', 'soulseek:' || repeat('a', 64), true, 'sent', 'flac', now() FROM u RETURNING 1), o AS"
+		" (UPDATE music_soulseek_source SET stopped_at = now(), stop_kind = 'bans') SELECT count(*) FROM x",
+		add_copperfen(fx));
+	AxisTestReply reply;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	g_assert_cmpint(query_int(fx, "WITH u AS (INSERT INTO music_soulseek_peer (username, banned_at, why, words) VALUES"
+		" ('everyone', now(), 'it banned the account', 'bye') RETURNING 1) SELECT count(*) FROM u"), ==, 1);
+	reply = page_of(fx, page, 200);
+	save_page("soulseek-everyone.html", reply.body);
+	assert_lacks(reply.body, ">Allow everyone again?<");
+	assert_contains(reply.body, "<span>&quot;</span><bdi>everyone</bdi><span>&quot;</span><span> again?</span>");
+	assert_contains(reply.body, ">Allow this person again<");
+	assert_lacks(reply.body, "ask everyone for files");
+	axis_test_reply_clear(&reply);
+	/* And on the stop's page, in the list of who banned the account and of what
+	 * Axis did. */
+	g_assert_cmpint(query_int(fx, sql), ==, 1);
+	reply = page_of(fx, SOULSEEK_BASE "/stop", 200);
+	save_page("soulseek-stop-everyone.html", reply.body);
+	assert_contains(reply.body, "<span>&quot;</span><bdi>everyone</bdi><span>&quot;</span><span>, on ");
+	assert_contains(reply.body, "The songs of a folder asked of &quot;everyone&quot; for Copperfen Nights");
+	axis_test_reply_clear(&reply);
+	soulseek_end(s);
+}
+
+/* Strangers' names and words on the stop's page, the Downloads page and
+ * Music's history. */
+static void
+test_soulseek_strangers(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	gint64 album = add_copperfen(fx);
+	g_autofree gchar *sql = g_strdup_printf("WITH q AS (INSERT INTO music_soulseek_search (album_id, query, cause, person)"
+		" VALUES (%" G_GINT64_FORMAT ", 'made up', 'manual', true) RETURNING id, album_id), f AS (INSERT INTO"
+		" music_soulseek_folder (search_id, username, folder, key, files, format, kept_until) SELECT id, '<b>\"''&mock',"
+		" E'Music\\\\<img src=x>\\\\<script>alert(3)<script>', 'soulseek:' || repeat('a', 64), '[1]', 'flac', now() FROM q RETURNING id),"
+		" u AS (INSERT INTO music_soulseek_use (kind, album_id, person, at, made) SELECT 'fetch', album_id, true, now() -"
+		" interval '5 minutes', true FROM q RETURNING id), x AS (INSERT INTO music_soulseek_fetch (album_id, folder_id, use_id,"
+		" username, folder_key, person, state, format, ended_at) SELECT q.album_id, f.id, u.id, '<b>\"''&mock', 'soulseek:' ||"
+		" repeat('a', 64), true, 'sent', 'flac', now() FROM q, f, u RETURNING 1), p AS (INSERT INTO music_soulseek_peer"
+		" (username, banned_at, why, words) SELECT '<b>\"''&mock' || n, now(), 'it banned the account',"
+		" '</bdi><script>alert(2)</script>\"''&' FROM generate_series(1, 3) n RETURNING 1), d AS (INSERT INTO download"
+		" (client_id, client_name, client_ref, state, source, protocol, module, release_name, title_label, problem) VALUES (%" G_GINT64_FORMAT
+		", 'Made up slskd', 'made-up', 'downloading', 'file', 'soulseek', 'music', E'<b>\"''&mock:Music\\\\<img src=x>', 'Copperfen Nights', '<script>alert(4)</script>')"
+		" RETURNING 1), o AS (UPDATE music_soulseek_source SET stopped_at = now(), stop_kind = 'bans' RETURNING 1)"
+		" SELECT (SELECT count(*) FROM x) + (SELECT count(*) FROM p) + (SELECT count(*) FROM d) + (SELECT count(*) FROM o)", album,
+		s->client_id);
+	static const gchar *const pages[] = { SOULSEEK_BASE "/stop", SOULSEEK_CARD, "/downloads", "/music/history", "/attention" };
+	guint i;
+
+	(void)data;
+	soulseek_ready(fx, s);
+	g_assert_cmpint(query_int(fx, sql), ==, 6);
+	axis_test_web_read_attention(fx->web);
+	for (i = 0; i < G_N_ELEMENTS(pages); i++) {
+		g_autofree gchar *name = g_strdup_printf("soulseek-strangers-%u.html", i);
+		AxisTestReply reply = page_of(fx, pages[i], 200);
+
+		save_page(name, reply.body);
+		g_test_message("%s names the peer: %d", pages[i], strstr(reply.body, "&lt;b&gt;") != NULL);
+		assert_lacks(reply.body, "><b>");
+		assert_lacks(reply.body, "<script>alert");
+		assert_lacks(reply.body, "><img src=x");
+		axis_test_reply_clear(&reply);
+	}
+	soulseek_end(s);
+}
+
+/* A viewer at the part that refreshes itself, and what it asks of slskd. */
+static void
+test_soulseek_look(Fixture *fx, gconstpointer data)
+{
+	Soulseek *s = soulseek_begin(fx, TRUE);
+	gint64 album = add_copperfen(fx);
+	g_autofree gchar *look = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/soulseek", album);
+	g_autofree gchar *jobs = NULL;
+	g_autofree gchar *after = NULL;
+	AxisTestReply reply;
+	guint calls;
+	guint i;
+
+	(void)data;
+	g_assert_true(axis_music_soulseek_choose_client(fx->music, s->client_id, NULL));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_SOULSEEK, "true", NULL));
+	calls = soulseek_calls(s);
+	jobs = axis_test_db_query(fx->t->db, "SELECT count(*) FROM job");
+	for (i = 0; i < 20; i++) {
+		reply = get_as(fx, i % 2 == 0 ? fx->viewer : fx->admin, look);
+		g_assert_cmpuint(reply.status, ==, 200);
+		if (i == 0)
+			g_test_message("a viewer reads: %s", reply.body);
+		axis_test_reply_clear(&reply);
+	}
+	after = axis_test_db_query(fx->t->db, "SELECT count(*) FROM job");
+	g_assert_cmpstr(jobs, ==, after);
+	g_assert_cmpuint(soulseek_calls(s), ==, calls);
+	reply = get_as(fx, NULL, look);
+	g_test_message("nobody: %u", reply.status);
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+	soulseek_end(s);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -16607,6 +17060,19 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/player/unplayable", Fixture, WITH_PLAYER, test_player_unplayable);
 	AXIS_TEST_ADD_DB_CASE("/web/music/player/m3u", Fixture, WITH_PLAYER, test_player_m3u);
 	AXIS_TEST_ADD_DB_CASE("/web/music/player/not-admin", Fixture, WITH_PLAYER, test_player_not_admin);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/confirm-other-client", Fixture, NULL, test_soulseek_confirm_other);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/confirm-other-address", Fixture, "WITH u AS (UPDATE download_client SET address ="
+		" 'http://127.0.0.1:1' RETURNING 1) SELECT 1", test_soulseek_confirm_other);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/confirm-other-key", Fixture, "WITH u AS (UPDATE download_client_secret SET set_at ="
+		" clock_timestamp() RETURNING 1) SELECT 1", test_soulseek_confirm_other);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/allow-strange", Fixture, NULL, test_soulseek_allow_strange);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/limits", Fixture, NULL, test_soulseek_limits);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/client-form-changed", Fixture, NULL, test_soulseek_client_changed);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/waiting-folder", Fixture, NULL, test_soulseek_waiting_folder);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/account-while-on", Fixture, NULL, test_soulseek_account_while_on);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/named-everyone", Fixture, NULL, test_soulseek_named_everyone);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/strangers", Fixture, NULL, test_soulseek_strangers);
+	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek/look", Fixture, NULL, test_soulseek_look);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-card", Fixture, NULL, test_soulseek_card);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-account-page", Fixture, NULL, test_soulseek_account_page);
 	AXIS_TEST_ADD_DB_CASE("/web/music/soulseek-stop-page", Fixture, NULL, test_soulseek_stop_page);

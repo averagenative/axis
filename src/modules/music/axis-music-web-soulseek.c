@@ -10,7 +10,7 @@
  *   GET  /music/settings/soulseek/stop      what stopped Soulseek
  *   POST /music/settings/soulseek/stop      Switch Soulseek on again
  *   GET  /music/settings/soulseek/allow     Allow again, asked
- *   POST /music/settings/soulseek/allow     Allow <user> again
+ *   POST /music/settings/soulseek/allow     Allow this person again
  *   GET  /music/albums/:id/soulseek         its part of Search by hand (a fragment)
  *
  * (add-music-module, stage 8, task 10.15; design.md section 15, "Pages".)
@@ -175,6 +175,39 @@ list_of(
 		ADD(list, item);
 	}
 	return list;
+}
+
+/* More of a line, and a stranger's text in it: quoted, so that no name is taken
+ * for a word of Axis's, and with its own direction. */
+static void
+say(
+	HtmxNode    *line,
+	const gchar *text
+){
+	HtmxNode *span = HTMX_NODE(htmx_span_new());
+
+	htmx_node_set_text_content(span, text);
+	ADD(line, span);
+}
+
+static void
+say_quoted(
+	HtmxNode    *line,
+	const gchar *text
+){
+	HtmxNode *words = HTMX_NODE(htmx_bdi_new());
+
+	say(line, "\"");
+	ADD(words, axis_web_breakable(text));
+	ADD(line, words);
+	say(line, "\"");
+}
+
+/* A SHA-256 as the pages write one. */
+static gboolean
+is_digest(const gchar *text)
+{
+	return text != NULL && strlen(text) == 64 && strspn(text, "0123456789abcdef") == 64;
 }
 
 static HtmxNode *
@@ -837,7 +870,7 @@ typedef struct
 {
 	gboolean  confirm;
 	gchar    *shown;	/* the name that the page showed */
-	gint64    shown_client;
+	gchar    *seen;		/* and of which slskd: slskd_digest() */
 	gchar    *user;
 	AxisMusicSoulseek *source;
 	gchar    *account;	/* (nullable) the name by now */
@@ -853,6 +886,7 @@ account_work_free(gpointer data)
 	AccountWork *work = data;
 
 	g_free(work->shown);
+	g_free(work->seen);
 	g_free(work->user);
 	g_free(work->account);
 	g_free(work->problem);
@@ -861,15 +895,29 @@ account_work_free(gpointer data)
 	g_free(work);
 }
 
+/* The slskd that the page's account was read of: which client it is, where, and
+ * when its key was set. */
+static gchar *
+slskd_digest(const AxisMusicSoulseek *source)
+{
+	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT "\n%s\n%s\n%" G_GINT64_FORMAT, source->client_id,
+		source->client_address != NULL ? source->client_address : "", source->client_path != NULL ? source->client_path : "",
+		source->client_key_us);
+
+	return g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+}
+
+/* The chosen slskd, and then the account that it uses. */
 static void
-account_run(
-	AxisMusic *self,
-	gpointer   data
+account_read(
+	AxisMusic   *self,
+	AccountWork *work
 ){
-	AccountWork *work = data;
 	g_autoptr(AxisSlskdState) state = NULL;
 	g_autoptr(GError) local = NULL;
 
+	g_clear_pointer(&work->source, axis_music_soulseek_free);
+	g_clear_pointer(&work->account, g_free);
 	if (!axis_music_soulseek_get(self, &work->source, &work->error))
 		return;
 	if (work->source->client_id == 0) {
@@ -900,16 +948,40 @@ account_run(
 	if (work->account == NULL || strlen(work->account) > MAX_ACCOUNT) {
 		g_clear_pointer(&work->account, g_free);
 		work->problem = g_strdup("slskd is logged in to Soulseek and does not say under which name.");
-		return;
 	}
-	if (!work->confirm)
+}
+
+static void
+account_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	AccountWork *work = data;
+	g_autofree gchar *now = NULL;
+	gboolean confirmed = FALSE;
+
+	account_read(self, work);
+	if (!work->confirm || work->error != NULL)
 		return;
-	if (g_strcmp0(work->account, work->shown) != 0 || work->shown_client != work->source->client_id) {
+	if (work->account == NULL) {
+		/* (It may not have answered because it was changed meanwhile.) */
+		g_clear_pointer(&work->source, axis_music_soulseek_free);
+		if (!axis_music_soulseek_get(self, &work->source, &work->error))
+			return;
+	}
+	now = slskd_digest(work->source);
+	work->changed = strcmp(now, work->seen) != 0 || (work->account != NULL && strcmp(work->account, work->shown) != 0);
+	if (work->changed || work->account == NULL)
+		return;
+	/* (Of the slskd that was read before it was asked, and of no other: another
+	 * may be chosen, or this one changed, while it answers.) */
+	if (!axis_music_soulseek_confirm_account(self, work->source, work->user, &confirmed, &work->error))
+		return;
+	if (!confirmed) {
 		work->changed = TRUE;
+		account_read(self, work);
 		return;
 	}
-	if (!axis_music_soulseek_confirm_account(self, work->user, &work->error))
-		return;
 	/* (A stop is ended on its own page alone.) */
 	if (work->source->stopped_us == 0 && !switch_on(self, &work->error))
 		return;
@@ -929,11 +1001,14 @@ account_page(
 
 	ADD(content, page_heading(work->account != NULL ? title : "No account to confirm yet"));
 	if (work->changed)
-		ADD(content, axis_web_storage_text("notice notice-warning", "slskd, or the account that it is logged in with, changed "
-			"since this page was drawn, so nothing was confirmed. This is the account now."));
+		ADD(content, axis_web_storage_text("notice notice-warning", work->account != NULL ? "slskd, or the account that it is "
+			"logged in with, changed since this page was drawn, so nothing was confirmed. This is the account now." : "slskd "
+			"changed since this page was drawn, so nothing was confirmed."));
 	if (work->account == NULL) {
 		ADD(card, axis_web_storage_text("notice notice-warning", work->problem));
-		ADD(card, axis_web_storage_text(NULL, "Search Soulseek stays off, and nothing is sent to Soulseek."));
+		ADD(card, axis_web_storage_text(NULL, !work->source->on ? "Search Soulseek stays off, and nothing is sent to Soulseek." :
+			work->source->confirmed ? "Search Soulseek is on, and the account that was confirmed before still counts." :
+			"Search Soulseek is on, and nothing is sent to Soulseek until an account is confirmed."));
 	} else {
 		HtmxNode *line = axis_web_storage_text(NULL, "Axis will search and download on Soulseek as ");
 		HtmxNode *name = HTMX_NODE(htmx_bdi_new());
@@ -959,10 +1034,10 @@ account_page(
 	ADD(content, card);
 	if (work->account != NULL) {
 		HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, BASE "/account", "Use this account");
-		g_autofree gchar *client = int_text(work->source->client_id);
+		g_autofree gchar *seen = slskd_digest(work->source);
 
 		ADD(form, axis_web_auth_hidden("account", work->account));
-		ADD(form, axis_web_auth_hidden("client", client));
+		ADD(form, axis_web_auth_hidden("slskd", seen));
 	} else if (work->source->client_id != 0) {
 		add_test(row, "account");
 	}
@@ -1006,18 +1081,17 @@ static HtmxResponse *
 handle_account(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	const gchar *shown = htmx_request_get_form_value(request, "account");
+	const gchar *seen = htmx_request_get_form_value(request, "slskd");
 	AccountWork *work;
-	guint64 client = 0;
 
 	(void)params;
-	if (shown == NULL || shown[0] == '\0' || strlen(shown) > MAX_ACCOUNT ||
-	    !axis_web_storage_form_u64(request, "client", &client) || client == 0 || client > G_MAXINT64)
+	if (shown == NULL || shown[0] == '\0' || strlen(shown) > MAX_ACCOUNT || !is_digest(seen))
 		return axis_web_error_respond(request, 400, "Nothing was confirmed", "The account is confirmed on the page that names "
 			"it.");
 	work = g_new0(AccountWork, 1);
 	work->confirm = TRUE;
 	work->shown = g_strdup(shown);
-	work->shown_client = (gint64)client;
+	work->seen = g_strdup(seen);
 	work->user = g_strdup(axis_web_request_get_username(request));
 	return axis_music_web_dispatch(user_data, request, account_run, account_done, work, account_work_free);
 }
@@ -1143,6 +1217,7 @@ add_what_happened(
 	g_autofree gchar *line = g_strdup_printf("Axis stopped Soulseek at %s. Since then it has sent nothing.", stopped);
 	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *text = NULL;
+	HtmxNode *list = NULL;
 	guint i;
 
 	ADD(card, axis_web_storage_text(NULL, line));
@@ -1161,15 +1236,22 @@ add_what_happened(
 	ADD(card, axis_web_storage_text(NULL, text));
 	for (i = 0; i < source->stop_times->len; i++)
 		g_ptr_array_add(items, axis_web_format_time(g_array_index(source->stop_times, gint64, i), ""));
+	if (items->len > 0 || (work->bans != NULL && work->bans->len > 0)) {
+		list = list_of(FALSE, (const gchar *const *)items->pdata, items->len);
+		ADD(card, list);
+	}
 	for (i = 0; work->bans != NULL && i < MIN(work->bans->len, 3); i++) {
 		const AxisMusicSoulseekBan *ban = g_ptr_array_index(work->bans, i);
 		g_autofree gchar *when = axis_web_format_time(ban->banned_us, "");
+		g_autofree gchar *on = g_strdup_printf(", on %s%s", when, ban->words != NULL ? ", in the words " : "");
+		HtmxNode *item = HTMX_NODE(htmx_li_new());
 
-		g_ptr_array_add(items, ban->words != NULL ? g_strdup_printf("%s, on %s, in the words \"%s\"", ban->shown, when,
-			ban->words) : g_strdup_printf("%s, on %s", ban->shown, when));
+		say_quoted(item, ban->shown);
+		say(item, on);
+		if (ban->words != NULL)
+			say_quoted(item, ban->words);
+		ADD(list, item);
 	}
-	if (items->len > 0)
-		ADD(card, list_of(FALSE, (const gchar *const *)items->pdata, items->len));
 	if (source->stop_good_us != 0 && g_str_has_prefix(kind, "lost")) {
 		g_autofree gchar *good = axis_web_format_time(source->stop_good_us, "");
 		g_autofree gchar *last = g_strdup_printf("The last time before it that Axis found slskd logged in was %s.", good);
@@ -1382,11 +1464,11 @@ allow_done(
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	HtmxNode *card = NULL;
 	AxisWebActionRow *row;
+	HtmxNode *heading;
+	HtmxNode *line;
 	HtmxNode *form;
 	g_autofree gchar *when = NULL;
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *label = NULL;
-	g_autofree gchar *title = NULL;
+	g_autofree gchar *banned = NULL;
 
 	(void)self;
 	if (work->error != NULL)
@@ -1400,21 +1482,27 @@ allow_done(
 			"none.");
 	ban = g_ptr_array_index(work->bans, 0);
 	when = axis_web_format_time(ban->banned_us, "");
-	title = g_strdup_printf("Allow %s again?", ban->shown);
-	label = g_strdup_printf("Allow %s again", ban->shown);
-	text = ban->words != NULL ? g_strdup_printf("Axis may again use %s's folders and ask %s for files. %s banned your account on "
-		"%s, in the words '%s', and may ban it again.", ban->shown, ban->shown, ban->shown, when, ban->words) :
-		g_strdup_printf("Axis may again use %s's folders and ask %s for files. %s banned your account on %s, and may ban it "
-		"again.", ban->shown, ban->shown, ban->shown, when);
+	banned = g_strdup_printf(", and ask this person for files. This person banned your account on %s, %s", when,
+		ban->words != NULL ? "in the words " : "and may ban it again.");
+	heading = page_heading("Allow the person ");
+	say_quoted(heading, ban->shown);
+	say(heading, " again?");
+	ADD(content, heading);
 	card = axis_web_storage_card("What happens");
-	ADD(content, page_heading(title));
-	ADD(card, axis_web_storage_text(NULL, text));
+	line = axis_web_storage_text(NULL, "Axis may again use the folders of the person ");
+	say_quoted(line, ban->shown);
+	say(line, banned);
+	if (ban->words != NULL) {
+		say_quoted(line, ban->words);
+		say(line, ", and may ban it again.");
+	}
+	ADD(card, line);
 	ADD(card, axis_web_storage_text(NULL, "It changes nothing at the other person's: their ban stands until they lift it. Nothing "
 		"is asked of them by this alone."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, SETTINGS_PAGE "#" CARD, "Cancel");
-	form = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, BASE "/allow", label);
+	form = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, BASE "/allow", "Allow this person again");
 	ADD(form, axis_web_auth_hidden("peer", ban->key));
 	ADD(content, axis_web_action_row_end(row));
 	return axis_web_page_respond(request, "Allow a person on Soulseek again?", HTMX_NODE(content));
@@ -1429,7 +1517,7 @@ start_allow(
 	const gchar *key = allow ? htmx_request_get_form_value(request, "peer") : htmx_request_get_query_param(request, "peer");
 	AllowWork *work;
 
-	if (key == NULL || strlen(key) != 64)
+	if (!is_digest(key))
 		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
 	work = g_new0(AllowWork, 1);
 	work->allow = allow;

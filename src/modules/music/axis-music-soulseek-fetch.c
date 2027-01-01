@@ -1251,7 +1251,8 @@ waits_for_nothing(
 	return TRUE;
 }
 
-/* What a fetch waited for, in words (the column's own are for the pages). */
+/* What a fetch waited for, in words, once it is over (while it waits:
+ * axis_music_soulseek_fetch_waits()). */
 static const gchar *
 waits_text(const gchar *waits)
 {

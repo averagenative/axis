@@ -220,6 +220,7 @@ An album has one state, worked out from the facts as a film's is, never stored:
 | Not out yet | Its first release date is in the future, to the precision MusicBrainz gives. It is not searched. A date of a year only is out from the 1st of January. |
 | Wanted | The switch is on, the album lacks songs, nothing is in flight and nothing is held. With some songs filed, the page says "Wanted: 3 songs missing". |
 | Searching | A search job is queued or running. |
+| Waiting to download | A folder on Soulseek was grabbed, and slskd does not have it yet (section 15, "Downloading"). The page says what it waits for, and until when if that is known. |
 | Downloading | A grab is in flight at a client. |
 | To import | The download finished, and its import waits or runs. |
 | Waiting for you | A download is held with a question (section 6). |
@@ -3365,8 +3366,11 @@ Built otherwise (the fourth pull request, tasks 10.15 and 10.16):
 - **Switch Soulseek on again** runs the client's test once more when it is pressed, and leaves the source stopped, with the reason, when the client ends in any state but Working or slskd is not logged in. So a path mapping that is missing, or **Read-only storage**, keeps it stopped too: a fetch could not be filed.
 - Trying the connection while the source is off and not stopped records no loss of the login: nothing ran that it could count against.
 - A peer is named in an address by the SHA-256 of its name, never by the name.
-- The stop's page says when slskd was last read and when Axis last found it logged in, and not since when the login is back: Axis does not read slskd for the source while it is stopped.
+- The stop's page says when slskd was last read and when Axis last found it logged in, and not since when the login is back. Axis reads slskd once a minute while **Search Soulseek** is on, also while the source is stopped, and sends nothing to the network then; while the switch is off it does not read slskd.
 - **Try the connection**, **Review the stop** and **Confirm the account** stand beside the card's facts, above the form; **Save** ends the form.
+- The account's page carries what it showed: the account's name, and a digest of the client, its address, its base path and the time its key was set. The statement that records the confirmation looks at those four again. If another client was chosen or this one was changed, also while slskd was being asked, nothing is confirmed or switched on, and the page is shown again and says so.
+- A folder that was grabbed and that slskd does not have yet gives the album the state **Waiting to download**. The state's sentence and the Search card say what it waits for, and until when if that is known. A try of which slskd had nothing leaves no record among the downloads.
+- A person's name and words stand in quotation marks wherever they are part of a sentence of these pages, and the button reads **Allow this person again**, so that a name such as "everyone" is not read as a word of Axis's.
 - In the form of a download client the category's field is empty, with what an empty one means for each kind.
 - The reason of `music.soulseek` has two more ends that the tests hold beside "off" and "module-off": "on", when a person switched it on again, and "gone", when the source's row is no more.
 

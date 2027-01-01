@@ -239,13 +239,13 @@ axis_music_set_tag_hooks_for_test(
 /* ── States ─────────────────────────────────────────────────────── */
 
 static const gchar *const state_names[AXIS_ALBUM_N_STATES] = {
-	"not_out_yet", "wanted", "searching", "downloading", "to_import", "waiting", "in_library", "partly", "attention",
+	"not_out_yet", "wanted", "searching", "queued", "downloading", "to_import", "waiting", "in_library", "partly", "attention",
 	"not_wanted"
 };
 
 static const gchar *const state_labels[AXIS_ALBUM_N_STATES] = {
-	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "Waiting for you", "In library",
-	"Partly in library", "Needs attention", "Not wanted"
+	"Not out yet", "Wanted", "Searching", "Waiting to download", "Downloading", "To import", "Waiting for you",
+	"In library", "Partly in library", "Needs attention", "Not wanted"
 };
 
 const gchar *
@@ -297,6 +297,7 @@ axis_album_facts_free(AxisAlbumFacts *facts)
 	g_free(facts->added_how);
 	g_free(facts->added_by);
 	g_free(facts->grab_release);
+	g_free(facts->grab_waits);
 	g_free(facts->import_state);
 	g_free(facts->import_reason);
 	g_free(facts->import_text);
@@ -366,6 +367,12 @@ axis_album_derive(
 		why = g_strdup_printf("%s finished downloading. Axis checks its files and files the songs the album lacks; "
 			"nothing else of this album is searched for meanwhile.", facts->grab_release != NULL ? facts->grab_release :
 			"Its release");
+	} else if (facts->grab_id != 0 && facts->grab_queued) {
+		g_autofree gchar *waits = axis_music_soulseek_fetch_waits(facts->grab_waits, facts->grab_next_us);
+
+		state = AXIS_ALBUM_QUEUED;
+		why = g_strdup_printf("The folder \"%s\" was chosen on Soulseek and is not downloading yet: %s",
+			facts->grab_release != NULL ? facts->grab_release : "of a person", waits);
 	} else if (facts->grab_id != 0) {
 		state = AXIS_ALBUM_DOWNLOADING;
 		why = g_strdup_printf("%s is downloading.", facts->grab_release != NULL ? facts->grab_release :
@@ -1388,7 +1395,11 @@ axis_music_folders(
 	" coalesce(floor(extract(epoch FROM a.next_search_at))::bigint, 0)," \
 	" " AXIS_MUSIC_SONGS_SQL ", coalesce(oi.id, 0), oi.state, oi.reason, oi.reason_text," \
 	" coalesce(oi.id > 0 AND EXISTS (SELECT 1 FROM import j JOIN import_file f ON f.import_id = j.id" \
-	"  WHERE j.download_id = og.download_id AND f.library_file_id IS NOT NULL), false)" \
+	"  WHERE j.download_id = og.download_id AND f.library_file_id IS NOT NULL), false)," \
+	" sq.id IS NOT NULL, sq.waits, coalesce((SELECT floor(extract(epoch FROM u.until) * 1000000)::bigint" \
+	"  FROM music_soulseek_source so, LATERAL (SELECT CASE sq.waits WHEN 'busy' THEN sq.next_at" \
+	"  WHEN 'quiet' THEN so.quiet_until WHEN 'setup' THEN so.fetch_failing_until" \
+	"  WHEN 'failing' THEN so.fetch_failing_until END AS until) u WHERE so.id = 1 AND u.until > now()), 0)" \
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id" \
 	" LEFT JOIN meta_music_group g ON g.title_id = t.id" \
 	" LEFT JOIN library_root r ON r.id = a.root_id" \
@@ -1396,6 +1407,7 @@ axis_music_folders(
 	" LEFT JOIN meta_music_release mr ON mr.id = a.matched_release_id" \
 	" LEFT JOIN meta_music_release rr ON rr.id = g.reference_release_id" \
 	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL" \
+	" LEFT JOIN music_soulseek_fetch sq ON sq.grab_id = og.id AND sq.state = 'queued' AND sq.ended_at IS NULL" \
 	" LEFT JOIN LATERAL (SELECT i.id, i.state, i.reason, i.reason_text FROM import i" \
 	"  WHERE i.download_id = og.download_id AND og.completed_at IS NOT NULL ORDER BY i.id DESC LIMIT 1) oi ON true"
 /* (A release that MusicBrainz moved to another album is that album's now,
@@ -1457,6 +1469,9 @@ facts_of(
 	facts->import_reason = text_at(result, row, 41);
 	facts->import_text = text_at(result, row, 42);
 	facts->import_filed = bool_at(result, row, 43);
+	facts->grab_queued = bool_at(result, row, 44);
+	facts->grab_waits = text_at(result, row, 45);
+	facts->grab_next_us = int_at(result, row, 46);
 	return facts;
 }
 
@@ -1521,6 +1536,7 @@ axis_music_list(
 	"CASE WHEN n.tracks > 0 AND coalesce(so.songs, 0) >= n.tracks THEN 'in_library'" \
 	" WHEN og.completed_at IS NOT NULL AND oi.state = 'blocked' THEN 'waiting'" \
 	" WHEN og.completed_at IS NOT NULL THEN 'to_import'" \
+	" WHEN sq.grab_id IS NOT NULL THEN 'queued'" \
 	" WHEN og.id IS NOT NULL THEN 'downloading'" \
 	" WHEN NOT a.get_missing THEN CASE WHEN so.songs > 0 THEN 'partly' ELSE 'not_wanted' END" \
 	" WHEN cr.gone OR cr.title_id <> a.title_id THEN 'attention'" \
@@ -1555,6 +1571,8 @@ static const gchar list_entries[] =
 	"  ON mf.album_id = a.id"
 	" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id"
 	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL"
+	" LEFT JOIN (SELECT x.grab_id FROM music_soulseek_fetch x WHERE x.state = 'queued' AND x.ended_at IS NULL"
+	"  AND x.grab_id IS NOT NULL) sq ON sq.grab_id = og.id"
 	" LEFT JOIN LATERAL (SELECT i.state FROM import i WHERE i.download_id = og.download_id"
 	"  AND og.completed_at IS NOT NULL ORDER BY i.id DESC LIMIT 1) oi ON true"
 	" LEFT JOIN (SELECT DISTINCT j.dedupe_key FROM job j WHERE j.dedupe_key LIKE '" AXIS_MUSIC_SEARCH_KEY_PREFIX "%'"

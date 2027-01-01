@@ -295,6 +295,7 @@ An album's state is one of these in this version:
 | --- | --- |
 | **Wanted** | Axis is to get the album's songs, and searches the indexers for it a few albums at a time. Without a library folder, it waits until it has one. |
 | **Searching** | A search of the album is queued or running. |
+| **Waiting to download** | A folder on Soulseek was chosen for it, and it waits for its turn. The page says what it waits for, such as slskd being busy. See [Get music from Soulseek](45-get-music-from-soulseek.md). |
 | **Downloading** | A release of it is at a download client. The page names the release. |
 | **To import** | The release finished downloading, and Axis is checking and filing its files. Axis searches for nothing else of the album meanwhile. |
 | **Waiting for you** | The download's import asks you a question, on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |

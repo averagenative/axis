@@ -101,6 +101,8 @@ typedef enum
  * AxisMusicSoulseek:
  * @on, @on_schedule: the two switches
  * @client_id: the slskd it asks, 0 for none; @client_on: it is switched on
+ * @client_address, @client_path, @client_key_us: (nullable) where it is, and
+ *   when its key was set
  * @confirmed: a person confirmed the account, for that client as it is: its
  *   address, its base path and its key are still those it had then
  *
@@ -112,6 +114,9 @@ typedef struct
 	gboolean               on_schedule;
 	gint64                 client_id;
 	gboolean               client_on;
+	gchar                 *client_address;
+	gchar                 *client_path;
+	gint64                 client_key_us;
 	gboolean               confirmed;
 	gint64                 confirmed_us;
 	gchar                 *confirmed_by;
@@ -173,13 +178,18 @@ axis_music_soulseek_choose_client(
 	GError    **error
 );
 
-/* @user confirms the account that the chosen client uses.  Its name is not
- * stored: the page that asks reads it by axis_slskd_get_account(). */
+/* @user confirms the account that the chosen client uses, as @shown was read
+ * before the account was: *@confirmed only when the client that is chosen now,
+ * its address, its base path and the time of its key are still those, which the
+ * statement that writes it looks at.  The account's name is not stored: the page
+ * that asks reads it by axis_slskd_get_account(). */
 gboolean
 axis_music_soulseek_confirm_account(
-	AxisMusic    *self,
-	const gchar  *user,
-	GError      **error
+	AxisMusic                *self,
+	const AxisMusicSoulseek  *shown,
+	const gchar              *user,
+	gboolean                 *confirmed,
+	GError                  **error
 );
 
 /* slskd's state read now, and what it means for the source written.  Nothing
@@ -384,6 +394,15 @@ axis_music_soulseek_did(
 	gint64       until_us,
 	GPtrArray  **did,
 	GError     **error
+);
+
+/* What a folder that was grabbed and is not at slskd yet waits for:
+ * @waits as it is stored (nullable), and until when (0: no such time).  A clause
+ * with its full stop, and a sentence after it for a time. */
+gchar *
+axis_music_soulseek_fetch_waits(
+	const gchar *waits,
+	gint64       next_us
 );
 
 /**

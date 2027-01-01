@@ -16,7 +16,9 @@
 -- Safe on a live database.  Both columns are added without a rewrite (NULL, and
 -- a constant default).  The check on download is added NOT VALID and then
 -- validated, which reads the table once; the migration holds its lock until the
--- commit, for milliseconds on a table of some thousand rows.
+-- commit.  Records of downloads are never removed, so a busy installation may
+-- have 100,000 of them: on a made-up table of that size the check took about 13
+-- milliseconds.
 
 ALTER TABLE download
 	ADD COLUMN removing_at timestamptz,

@@ -82,7 +82,7 @@ services:
     # Keep what your file has. Add the network with a fixed address.
     networks:
       soulseek:
-        ipv4_address: 192.0.2.10
+        ipv4_address: 192.0.2.10   # EDIT: a free address in the subnet below; the key's cidr is this address
   slskd:
     image: slskd/slskd:0.26.2
     user: "1000:1000"           # EDIT: the user and group that Axis runs as
@@ -216,7 +216,10 @@ If you log the same slskd in with another account later, Axis doesn't notice.
 
 3. Open the page again after a minute. The card says how many folders hold the
    album and how many people answered. Axis asks for the best one by itself.
-   The album then reads **Downloading**, and **Activity** shows the download.
+   Until slskd has the folder, the album reads **Waiting to download**, and its
+   page says what the folder waits for, such as slskd being busy. A folder that
+   waits for 6 hours is given up. Once slskd has it, the album reads
+   **Downloading**, and **Activity** shows the download.
 
 While the answer is on its way, for an hour at most, Axis takes no release of
 a lower format from your indexers.

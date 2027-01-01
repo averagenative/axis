@@ -4231,6 +4231,117 @@ test_r3_claim_waits(Fixture *fx, gconstpointer data)
 	g_assert_false(c.claimed);
 }
 
+/* The follower asks for an import while the claim's transaction
+ * is still open. */
+static gpointer
+request_thread(gpointer data)
+{
+	Claimer *c = data;
+	AxisDbPool *pool = axis_downloads_get_pool(c->fx->downloads);
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(pool, &error);
+	gint64 asked = 0;
+	gboolean created = FALSE;
+
+	g_assert_true(axis_import_request(c->fx->import, conn, "music", c->download_id, &asked, &created, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(pool, conn);
+	c->claimed = !created;
+	g_atomic_int_set(&c->done, 1);
+	return NULL;
+}
+
+static void
+test_request_while_claimed(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	g_autoptr(GError) error = NULL;
+	Claimer c = { fx, 0, FALSE, 0 };
+	GThread *thread;
+	AxisDbConn *conn;
+	gboolean claimed = FALSE;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	axis_test_slskd_succeed_all(fx->slskd, TRUE);
+	follow(fx);
+	axis_test_db_exec(fx->t->db, "DELETE FROM import");
+	c.download_id = number(fx, "SELECT max(id) FROM download WHERE state = 'completed'");
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_downloads_claim_removal(conn, c.download_id, NULL, &claimed, &error));
+	g_assert_true(claimed);
+	thread = g_thread_new("request", request_thread, &c);
+	g_usleep(G_USEC_PER_SEC / 2);
+	g_test_message("the request waits for the claim: %d", !g_atomic_int_get(&c.done));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_thread_join(thread);
+	axis_db_pool_release(pool, conn);
+	g_assert_no_error(error);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM download d JOIN import i ON i.download_id = d.id WHERE d.removing_at IS NOT"
+		" NULL AND i.state = 'waiting'"), ==, 0);
+	/* A claim that Axis's stop left ends by itself. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '59 minutes'");
+	(void)request_thread(&c);
+	g_assert_true(c.claimed);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET removing_at = now() - interval '61 minutes'");
+	(void)request_thread(&c);
+	g_assert_false(c.claimed);
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM import WHERE state = 'waiting' AND kind = 'auto'"), ==, 1);
+}
+
+/* Every other download of every module opens its import as it did before there
+ * was a claim: it neither looks for one nor waits for whoever writes the
+ * record meanwhile. */
+static void
+test_request_of_others(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const modules[] = { "movies", "tv", "books", "music" };
+	static const gchar *const protocols[] = { "usenet", "torrent" };
+	AxisDbPool *pool = axis_downloads_get_pool(fx->downloads);
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *writer = axis_db_pool_acquire(pool, &error);
+	AxisDbConn *conn = axis_db_pool_acquire(pool, &error);
+	guint i;
+
+	(void)data;
+	g_assert_true(axis_db_conn_exec(conn, "SET lock_timeout = '2s'", 0, NULL, NULL, &error));
+	for (i = 0; i < G_N_ELEMENTS(modules) * G_N_ELEMENTS(protocols); i++) {
+		const gchar *module = modules[i / 2];
+		g_autofree gchar *sql = g_strdup_printf("WITH d AS (INSERT INTO download (client_id, client_name, client_ref, state,"
+			" source, protocol, module, release_name, title_label, volume_id, rel_path, completed_at) SELECT"
+			" %" G_GINT64_FORMAT ", 'made up', 'ref-%u', 'completed', 'file', '%s', '%s', 'Made.Up.%u', 'Made Up %u',"
+			" (SELECT min(id) FROM volume), 'made/%u', now() RETURNING id) SELECT id FROM d", fx->client_id, i,
+			protocols[i % 2], module, i, i, i);
+		g_autofree gchar *row = NULL;
+		g_autofree gchar *want = NULL;
+		gint64 id = number(fx, sql);
+		g_autofree gchar *held = g_strdup_printf("UPDATE download SET progress_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		g_autofree gchar *read = g_strdup_printf("SELECT concat_ws(' ', module, protocol, kind, state, release_name,"
+			" title_label, source_path) FROM import WHERE download_id = %" G_GINT64_FORMAT, id);
+		gint64 asked = 0;
+		gboolean created = FALSE;
+
+		g_assert_cmpint(id, >, 0);
+		g_assert_true(axis_db_conn_begin(writer, &error));
+		g_assert_true(axis_db_conn_exec(writer, held, 0, NULL, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_import_request(fx->import, conn, module, id, &asked, &created, &error));
+		g_assert_no_error(error);
+		g_assert_true(created);
+		g_assert_true(axis_db_conn_commit(writer, &error));
+		row = axis_test_db_query(fx->t->db, read);
+		want = g_strdup_printf("%s %s auto waiting Made.Up.%u Made Up %u made/%u", module, protocols[i % 2], i, i, i);
+		g_assert_cmpstr(row, ==, want);
+	}
+	g_assert_true(axis_db_conn_exec(conn, "RESET lock_timeout", 0, NULL, NULL, &error));
+	axis_db_pool_release(pool, writer);
+	axis_db_pool_release(pool, conn);
+	g_assert_no_error(error);
+}
+
 /* "Replace this album's files with these" with a download of Soulseek's.  @data
  * "lesser": its files turn out to be less than it was grabbed for once the page
  * is read (the profile changed since). */
@@ -4473,6 +4584,8 @@ main(int argc, char **argv)
 	ADD("review3/ever-less", test_r3_ever_less);
 	ADD("review3/own-folder-only", test_r3_own_folder_only);
 	ADD("review3/given-while-removed", test_r3_given_while_removed);
+	ADD("request-while-claimed", test_request_while_claimed);
+	ADD("request-of-others", test_request_of_others);
 	ADD("review3/claim-waits", test_r3_claim_waits);
 	AXIS_TEST_ADD_DB_CASE("/music/soulseek/review3/given-after-all", Fixture, "fails", test_r3_given_while_removed);
 	ADD("review3/part-recorded", test_r3_part_recorded);

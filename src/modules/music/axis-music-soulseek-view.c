@@ -167,7 +167,9 @@ axis_music_soulseek_did(
 		const gchar *kind = axis_db_result_get_text(rows, i, 0);
 		g_autofree gchar *album = NULL;
 		g_autofree gchar *tail = axis_db_result_is_null(rows, i, 6) ? NULL : tail_of(axis_db_result_get_text(rows, i, 6));
-		const gchar *user = axis_db_result_is_null(rows, i, 5) ? "a person who shares it" : axis_db_result_get_text(rows, i, 5);
+		/* (Strangers' names, in quotation marks: none reads as words of Axis's.) */
+		g_autofree gchar *user = axis_db_result_is_null(rows, i, 5) ? g_strdup("a person who shares it") :
+			g_strdup_printf("\"%s\"", axis_db_result_get_text(rows, i, 5));
 		AxisMusicSoulseekDid *one;
 
 		if (axis_db_result_is_null(rows, i, 3))
@@ -185,8 +187,9 @@ axis_music_soulseek_did(
 			one->what = axis_db_result_is_null(rows, i, 4) ? g_strdup_printf("A search for %s", album) :
 				g_strdup_printf("A search for %s, in the words \"%s\"", album, axis_db_result_get_text(rows, i, 4));
 		else
-			one->what = g_strdup_printf("%s of %s%s%s for %s", strcmp(kind, "listing") == 0 ? "The list of a folder asked" :
-				"The songs of a folder asked", user, tail != NULL ? ", " : "", tail != NULL ? tail : "", album);
+			one->what = g_strdup_printf("%s of %s%s%s%s for %s", strcmp(kind, "listing") == 0 ? "The list of a folder asked" :
+				"The songs of a folder asked", user, tail != NULL ? ", \"" : "", tail != NULL ? tail : "", tail != NULL ? "\"" : "",
+				album);
 		g_ptr_array_add(*did, one);
 	}
 	axis_db_pool_release(self->pool, conn);
@@ -244,6 +247,33 @@ waits_words(
 		return g_strdup("waiting: slskd refused its API key or cannot take it as it is set up; see its row in Download "
 			"clients");
 	return g_strdup("waiting for its turn: Axis asks Soulseek for one thing at a time");
+}
+
+gchar *
+axis_music_soulseek_fetch_waits(
+	const gchar *waits,
+	gint64       next_us
+){
+	static const gchar *const words[][2] = {
+		{ "busy", "slskd is busy with other requests" },
+		{ "failing", "slskd failed the folders before it" },
+		{ "logged_out", "slskd is not logged in to Soulseek" },
+		{ "no_answer", "slskd does not answer" },
+		{ "peer_busy", "another folder of the same person is downloading" },
+		{ "quiet", "Axis waits 10 minutes after slskd's login came back or a stop was ended" },
+		{ "setup", "slskd refused its API key or cannot take a download as it is set up; see its row in Download clients" },
+		{ "two_running", "two other folders are downloading, which is the most at once" },
+		{ NULL, "Axis asks Soulseek for one thing at a time" }
+	};
+	g_autofree gchar *when = NULL;
+	guint i;
+
+	for (i = 0; words[i][0] != NULL && g_strcmp0(waits, words[i][0]) != 0; i++)
+		;
+	if (next_us == 0)
+		return g_strdup_printf("%s.", words[i][1]);
+	when = axis_web_format_time(next_us, "");
+	return g_strdup_printf("%s. Axis tries again at %s.", words[i][1], when);
 }
 
 /* What each rule that refuses a folder says of many (axis-music-soulseek-folder.c). */

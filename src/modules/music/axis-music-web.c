@@ -252,6 +252,7 @@ state_badge(AxisAlbumState state)
 		css = "badge-warn";
 		break;
 	case AXIS_ALBUM_NOT_OUT_YET:
+	case AXIS_ALBUM_QUEUED:
 	case AXIS_ALBUM_TO_IMPORT:
 	case AXIS_ALBUM_WAITING:
 		css = "badge-note";
@@ -1730,6 +1731,15 @@ search_card(AlbumWork *work)
 		htmx_element_set_id(HTMX_ELEMENT(line), "search-soulseek");
 		ADD(card, line);
 	}
+	if (work->facts->grab_queued && !work->facts->grab_completed) {
+		g_autofree gchar *waits = axis_music_soulseek_fetch_waits(work->facts->grab_waits, work->facts->grab_next_us);
+		g_autofree gchar *words = g_strdup_printf("The folder that was chosen on Soulseek is not downloading yet: %s",
+			waits);
+		HtmxNode *line = axis_web_storage_text(NULL, words);
+
+		htmx_element_set_id(HTMX_ELEMENT(line), "search-soulseek-folder");
+		ADD(card, line);
+	}
 	if (s == NULL) {
 		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));
 		return card;
@@ -2263,7 +2273,12 @@ remove_page_done(
 		files = g_strdup(work->removal->originals == NULL ? "It has no files in a library, so nothing is deleted." :
 			"It has no files in a library.");
 	}
-	if (work->facts->grab_id != 0) {
+	if (work->facts->grab_id != 0 && work->facts->grab_queued && !work->facts->grab_completed) {
+		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. The folder that was chosen for it "
+			"on Soulseek is not downloading yet, and Axis does not ask for it any more. %s Its details stay known, and its "
+			"history keeps its name. You can add it again later; no follow of an artist adds it again.",
+			work->facts->title, files);
+	} else if (work->facts->grab_id != 0) {
 		const gchar *release = work->facts->grab_release != NULL ? work->facts->grab_release : "its release";
 
 		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. Its download, %s, %s, and "
