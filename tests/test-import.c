@@ -1376,6 +1376,25 @@ test_usenet_folder_removed(Fixture *fx, gconstpointer data)
 	usenet_job_clear(&job);
 }
 
+/* A film's file hardlinked: a large file beside it that the import did not
+ * take, which would keep an album's folder (test-music-import,
+ * /music/review293/hardlink-iso), goes with the film's. */
+static void
+test_usenet_folder_large_file(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *iso = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "Bonus disc.iso", NULL);
+	UsenetJob job;
+
+	write_media(iso, "not media", 1024, 4);
+	g_assert_cmpint(truncate(iso, (off_t)600 * 1024 * 1024), ==, 0);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted, with the 8 files and folders the client left in it");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
 /* Spec (import): never while storage is read-only or the volume is offline:
  * the folder waits, the page says why, and the hourly cleanup deletes it once
  * it can.  And it waits for the client's removal first. */
@@ -9841,6 +9860,7 @@ main(int argc, char **argv)
 	ADD("/import/torrent-removed-in-library", test_torrent_removed_in_library);
 	ADD("/import/torrent-seed", test_torrent_seed);
 	ADD("/import/usenet-folder/removed", test_usenet_folder_removed);
+	ADD("/import/usenet-folder/removed-large-file", test_usenet_folder_large_file);
 	ADD("/import/usenet-folder/waits", test_usenet_folder_waits);
 	ADD("/import/usenet-folder/rules", test_usenet_folder_rules);
 	ADD("/import/usenet-folder/revisited", test_usenet_folder_revisited);

@@ -497,6 +497,45 @@ test_found_names(void)
 	g_assert_false(axis_import_part_marked("Dunmore.Part.Two.2024.mkv", 25, &part));
 }
 
+/* What counts as a song that keeps an album's download, and what an album's
+ * run reads: the second is a part of the first. */
+static void
+test_song_names(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		gboolean     song;
+		gboolean     read;
+	} names[] = {
+		{ "01 - Copperfen Nights.flac", TRUE, TRUE },
+		{ "...And the Tide.flac", TRUE, TRUE },
+		{ "02 - Lantern Weather.MP3", TRUE, TRUE },
+		{ "13 - Bonus.dsf", TRUE, FALSE },
+		{ "13 - Bonus.DFF", TRUE, FALSE },
+		{ "13 - Bonus.tta", TRUE, FALSE },
+		{ "13 - Bonus.tak", TRUE, FALSE },
+		{ "13 - Bonus.mpc", TRUE, FALSE },
+		{ "13 - Bonus.shn", TRUE, FALSE },
+		{ "Reading.m4b", TRUE, FALSE },
+		{ "13 - Bonus.mp2", TRUE, FALSE },
+		{ "cover.jpg", FALSE, FALSE },
+		{ "rip.log", FALSE, FALSE },
+		{ "Copperfen Nights.cue", FALSE, FALSE },
+		{ "Bonus disc.iso", FALSE, FALSE },
+		{ "flac", FALSE, FALSE },
+		{ ".flac", FALSE, FALSE },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_test_message("%s", names[i].name);
+		g_assert_cmpint(axis_import_song_extension(names[i].name, strlen(names[i].name)), ==, names[i].song);
+		g_assert_cmpint(axis_import_audio_extension(names[i].name, strlen(names[i].name)), ==, names[i].read);
+	}
+	g_assert_false(axis_import_song_extension(NULL, 0));
+}
+
 #define IS_PROGRAM(name) axis_import_is_program((name), strlen(name))
 
 /* What a fake release's program is (block-fake-releases): by the last
@@ -1943,6 +1982,7 @@ main(int argc, char **argv)
 	g_test_add_func("/import/name/format", test_format);
 	g_test_add_func("/import/name/preview", test_preview);
 	g_test_add_func("/import/name/found-names", test_found_names);
+	g_test_add_func("/import/name/songs", test_song_names);
 	g_test_add_func("/import/name/programs", test_program_names);
 	g_test_add_func("/import/name/subtitles", test_subtitles);
 	g_test_add_func("/import/decide/film-and-sample", test_decide_film_and_sample);

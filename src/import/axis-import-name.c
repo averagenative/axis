@@ -924,6 +924,15 @@ axis_import_audio_extension(
 	return FALSE;
 }
 
+/* Those of other songs, which no run reads: the formats of SACD, of other
+ * lossless and lossy coders, of surround tracks, and of a book or a show. */
+static const gchar *const other_song_extensions[] = {
+	".dsf", ".dff", ".tta", ".tak", ".mpc", ".mpp", ".shn", ".ofr", ".ofs", ".la", ".mp1", ".mp2", ".mpa", ".mpga",
+	".m4b", ".m4p", ".m4r", ".3ga", ".adts", ".aifc", ".caf", ".au", ".snd", ".w64", ".rf64", ".bwf", ".ac3", ".eac3",
+	".ec3", ".ac4", ".dts", ".dtshd", ".thd", ".truehd", ".mlp", ".ra", ".spx", ".amr", ".awb", ".aa", ".aax", ".aa3",
+	".oma", ".at3", ".at9", ".xwma", ".mogg", ".weba", NULL
+};
+
 static gboolean
 in_list(
 	const gchar        *ext,
@@ -936,6 +945,19 @@ in_list(
 			return TRUE;
 	}
 	return FALSE;
+}
+
+gboolean
+axis_import_song_extension(
+	const gchar *name,
+	gsize        length
+){
+	g_autofree gchar *ext = NULL;
+
+	if (name == NULL)
+		return FALSE;
+	ext = axis_import_extension(name, length);
+	return in_list(ext, audio_extensions) || in_list(ext, other_song_extensions);
 }
 
 static const gchar *const video_extensions[] = {

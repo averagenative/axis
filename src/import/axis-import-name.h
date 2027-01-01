@@ -315,6 +315,16 @@ axis_import_audio_extension(
 	gsize        length
 );
 
+/* Whether @name (bytes) has the extension of a song of any format, those
+ * Axis does not import among them (.dsf .tta .mpc .m4b ...): what tells that
+ * an album's download still holds one (axis-import-folder.c), and nothing of
+ * what is imported. */
+gboolean
+axis_import_song_extension(
+	const gchar *name,
+	gsize        length
+);
+
 /**
  * axis_import_program_kind:
  * @name: a file's name (bytes), without its folder

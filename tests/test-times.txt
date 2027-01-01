@@ -121,7 +121,8 @@
 # the eleven of the second review (an estimate), two of which wait 15 seconds, and
 # test-music-import to the 1054 without them, and one more.  It is raised by 90
 # for the nine tests of what a download leaves (2027-01-01), twice the 45
-# seconds they took on a developer's machine.
+# seconds they took on a developer's machine, and by 290 for the thirty of the
+# review of pull request 293, twice their 145.
 # test-books-irc, test-conversion and test-web-music had each passed after
 # more than 80% of their limits (889 of 1050 s, 1263 of 1386 and 575 of 600),
 # and are set to the means of the runs on GitHub of 2026-12-28 and 29, pushes
@@ -238,7 +239,7 @@ test-music-move 300
 test-music-move-run 550
 test-music-fix-write 870
 test-music-identify 1475
-test-music-import 1190
+test-music-import 1480
 test-music-import-folder 340
 test-music-replace 1050
 test-music-soulseek 300
