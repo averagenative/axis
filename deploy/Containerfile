@@ -62,7 +62,7 @@
 # next Debian release does not arrive as a routine digest change: moving to
 # it is a planned change that a person makes
 # (docs/CONTRIBUTING-dependencies.md).
-ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 
 FROM ${DEBIAN_IMAGE} AS build
