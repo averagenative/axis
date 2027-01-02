@@ -1006,6 +1006,7 @@ axis_api_op_get_title(AxisApiCall *call)
 	gint64 title_id = axis_api_call_integer(call, "title_id", 0);
 	AxisMetaTitle *title;
 	const gchar *word = NULL;
+	gboolean stale = FALSE;
 	gint latest = -1;
 	Facts facts;
 	Kind kind;
@@ -1024,19 +1025,28 @@ axis_api_op_get_title(AxisApiCall *call)
 		axis_api_call_error(call, 409, "module-off", module_off_words(kind), NULL);
 		return;
 	}
-	/* A series' seasons are in its full record: read it first when the store
-	 * has only what a search brought, as the title's page does.  A provider
-	 * that does not answer leaves what the store holds. */
-	if (kind == KIND_SERIES && !title->detail) {
+	/* A series' seasons are in its full record: as the title's page does, the
+	 * provider is asked when the store has none or one that is too old.  A
+	 * provider that does not answer leaves what the store holds, marked. */
+	if (kind == KIND_SERIES) {
 		g_autoptr(GError) local = NULL;
 		AxisMetaTitleAnswer answer;
 
 		memset(&answer, 0, sizeof(answer));
 		if (axis_meta_get_title_for(engine->meta, axis_api_call_token(call)->maker_id, title_id,
-		        AXIS_META_DEFAULT_WAIT_MS, &answer, &local))
-			axis_meta_title_answer_clear(&answer);
-		else
+		        AXIS_META_DEFAULT_WAIT_MS, &answer, &local)) {
+			stale = answer.saved || answer.stale;
+		} else {
+			stale = TRUE;
 			g_debug("API: the record of title %" G_GINT64_FORMAT " was not read: %s", title_id, local->message);
+		}
+		axis_meta_title_answer_clear(&answer);
+		/* Read again: the full record can change what the title is, and can be
+		 * the first to mark it as adult (then it is answered 404 here). */
+		axis_meta_title_free(title);
+		title = axis_api_title_load(call, title_id);
+		if (title == NULL)
+			return;
 	}
 	g_ptr_array_add(titles, title);
 	if (!load_facts(engine, titles, &facts, &error) ||
@@ -1088,6 +1098,8 @@ axis_api_op_get_title(AxisApiCall *call)
 	else
 		json_builder_add_null_value(b);
 	json_builder_end_object(b);
+	json_builder_set_member_name(b, "stale");
+	json_builder_add_boolean_value(b, stale);
 	json_builder_end_object(b);
 	facts_clear(&facts);
 	axis_api_call_answer(call, json_builder_get_root(b));

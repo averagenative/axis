@@ -18,7 +18,7 @@ The request portal can search, but it does not suit such a client. It answers on
   - for a book its authors, and for an album its artist.
 
   Titles marked as adult, or whose mark is not known, are never in an answer, as in the portal. An album has no such mark.
-- **get_title** (`GET /api/v1/titles/{title_id}`, scope read). One stored title, as search_titles gives it. For a series it adds its seasons (number, episodes, state) and `latest_season`, read from the provider's full record when the store has only a search result.
+- **get_title** (`GET /api/v1/titles/{title_id}`, scope read). One stored title, as search_titles gives it. For a series it adds its seasons (number, episodes, state) and `latest_season`, read from the provider's full record when the store has none or an old one, by the rule of the title's page, with `stale` when the provider did not answer.
 - **add_book** (`POST /api/v1/books`) and **add_album** (`POST /api/v1/albums`), scope add, by the `title_id` that search_titles gives.
   - A book is placed with the defaults for requested books, monitored and searched for, as an approval of a request places it.
   - A book that looks like the same book as another that Axis has or that is asked for is refused with 409 `looks-alike`, naming that one's `title_id` in `id`. A person decides that on Axis's pages.

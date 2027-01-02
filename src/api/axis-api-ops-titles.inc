@@ -144,6 +144,9 @@ static const AxisApiSchema title_read_schema = {
 
 static const AxisApiMember title_read_answer_members[] = {
 	{ "title", AXIS_API_TYPE_OBJECT, 0, NULL, FALSE, &title_read_schema, 0, "The title." },
+	{ "stale", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "A series whose record is missing or old, and whose "
+		"provider did not answer in time: its seasons and latest_season are what Axis read before, and may lack a new "
+		"one. False for another kind." },
 	{ NULL }
 };
 
@@ -428,16 +431,17 @@ static const AxisApiErrorUse add_title_errors[] = {
 		"get_title", AXIS_API_GET, "/api/v1/titles/{title_id}", AXIS_API_SCOPE_READ, TITLES_AREA, \
 		"Read one stored title, with a series' seasons.", \
 		"The title that search_titles gave, as it gives it, and for a series its seasons, each with its number, " \
-		"its episodes and where it stands, and the latest season but the specials. A series whose seasons the " \
-		"store does not hold yet is read from its provider first. Use latest_season to ask add_series for the " \
-		"latest season alone.", \
+		"its episodes and where it stands, and the latest season but the specials. A series whose " \
+		"record Axis does not hold yet, or holds from too long ago, is read from its provider first, as on its page; " \
+		"stale says that the provider did not answer. Use latest_season to ask add_series for the latest season " \
+		"alone.", \
 		"reads; may ask the details provider", get_title_params, 200, &title_read_answer_schema, get_title_errors, \
 		"", "/api/v1/titles/9002", \
 		"{\"title\": {\"title_id\": 9002, \"kind\": \"series\", \"provider\": \"tmdb\", \"provider_id\": \"7001\", " \
 		"\"tmdb_id\": 7001, \"name\": \"Copperfen\", \"year\": 2029, \"overview\": \"A fen town keeps its " \
 		"secrets.\", \"poster\": null, \"state\": \"partly_available\", \"authors\": null, \"artist\": null, " \
 		"\"page\": \"/series/77\", \"seasons\": [{\"number\": 1, \"episodes\": 8, \"state\": \"available\"}, " \
-		"{\"number\": 2, \"episodes\": 8, \"state\": \"absent\"}], \"latest_season\": 2}}", \
+		"{\"number\": 2, \"episodes\": 8, \"state\": \"absent\"}], \"latest_season\": 2}, \"stale\": false}", \
 		"add_series with seasons [latest_season], or the seasons chosen.", \
 		axis_api_op_get_title \
 	}, \

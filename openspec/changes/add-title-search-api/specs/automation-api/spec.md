@@ -64,7 +64,15 @@ search_titles SHALL leave out every film, series and book marked as adult, or wh
 - **THEN** it is answered 404 `not-found`, as for a number no title has
 
 ### Requirement: Reading one title and a series' seasons
-The API SHALL offer get_title, in the scope read, answering the stored title as search_titles does, and for a series its seasons in the numbering it follows in Axis, each with its episodes and state, and its highest season number but the specials as `latest_season`. A series whose store holds only a search result SHALL be read from its provider first; a provider that does not answer SHALL leave what the store holds.
+The API SHALL offer get_title, in the scope read, answering the stored title as search_titles does, and for a series its seasons in the numbering it follows in Axis, each with its episodes and state, and its highest season number but the specials as `latest_season`. A series whose full record the store does not hold, or holds from longer ago than its page accepts, SHALL be read from its provider first; a provider that does not answer SHALL leave what the store holds, with `stale` true. A series that only its full record marks as adult SHALL be answered 404.
+
+#### Scenario: A season that is new at the provider
+- **WHEN** get_title is called for a series whose record was read a year ago, and its provider lists a new season since
+- **THEN** `latest_season` is the new season
+
+#### Scenario: Marked as adult in the full record only
+- **WHEN** get_title is called for a series found by a search that did not mark it, and its full record marks it as adult
+- **THEN** it is answered 404 `not-found` the first time
 
 #### Scenario: The latest season alone
 - **WHEN** get_title is called for a series, and add_series is called with its `latest_season` alone
