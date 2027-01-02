@@ -1612,7 +1612,8 @@ axis_requests_defaults_read(
 	/* A default that was set and whose folder or profile was removed since
 	 * is gone: a request then waits, and its page says why.  (A Books folder
 	 * that became an import folder or a Calibre library is no place for a
-	 * requested book either.) */
+	 * requested book either, nor a Music folder that Axis does not keep for an
+	 * album.) */
 	if (!axis_db_conn_exec(conn, "SELECT"
 	        " EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies'),"
 	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $2::bigint),"
@@ -1621,7 +1622,8 @@ axis_requests_defaults_read(
 	        " EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
 	        "  AND mode IN ('keep', 'handover')),"
 	        " EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint),"
-	        " EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'),"
+	        " EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'"
+	        "  AND mode = 'keep'),"
 	        " EXISTS (SELECT 1 FROM music_profile WHERE id = $8::bigint)", 8, params, &result, error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &defaults->movies_root_ok);

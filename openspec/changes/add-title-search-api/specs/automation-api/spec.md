@@ -93,11 +93,15 @@ add_book SHALL refuse a book that looks like the same book as another that Books
 - **THEN** it is refused with 409 `looks-alike` and `id` that book's stored title, and nothing is added
 
 ### Requirement: Adding an album through the API
-The API SHALL offer add_album, in the scope add, taking the stored title's number. The album SHALL be added to Music with the Music folder and format profile set for albums added through the API (two settings of the Requests module), with Get this album on. An album Music has SHALL be left as it is and answered with `added` false.
+The API SHALL offer add_album, in the scope add, taking the stored title's number. The album SHALL be added to Music with the Music folder and format profile set for albums added through the API (two settings of the Requests module), with Get this album on. Only a Music folder that Axis keeps SHALL be taken as that folder: an import folder SHALL NOT be offered or saved, and one that became an import folder since SHALL count as not set, for list_request_kinds too. An album Music has SHALL be left as it is and answered with `added` false.
 
 #### Scenario: An album without its defaults
 - **WHEN** add_album is called and no Music folder and format profile are set for albums added through the API
 - **THEN** it is refused with 409 `needs-placement`, and nothing is added
+
+#### Scenario: The folder became an import folder
+- **WHEN** the Music folder set for albums added through the API is an import folder, and list_request_kinds and add_album are called
+- **THEN** the album's entry is not ready, with the reason `needs-placement`, and add_album is refused with 409 `needs-placement`
 
 #### Scenario: An album added once
 - **WHEN** add_album is called twice for an album Music does not have, with the defaults set

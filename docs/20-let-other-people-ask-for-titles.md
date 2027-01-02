@@ -59,7 +59,7 @@ by a person (the deployment guide, "The security review"). See
    and a Calibre library are not in the list, because no book is filed there.
    While the **Music** module is on, the card also has a **Music folder for
    albums added through the API** and a **Format profile for albums added
-   through the API**. Only an app that uses the API adds albums this way;
+   through the API**. An import folder is not in that list. Only an app that uses the API adds albums this way;
    nobody asks for one on these pages or on the portal.
 3. Select **Save the defaults**. Axis shows "The defaults were saved."
 

@@ -1104,19 +1104,29 @@ read_book_choices(
 	return TRUE;
 }
 
-/* Music's format profiles, for where an album added through the API goes
- * (add-title-search-api); its folders are read with the others. */
+/* Music's own folders and format profiles, for where an album added through
+ * the API goes (add-title-search-api): not an import folder, where nothing is
+ * kept. */
 static gboolean
 read_music_choices(
 	AxisRequests  *self,
 	PageWork      *work,
 	GError       **error
 ){
+	g_autoptr(GPtrArray) folders = NULL;
 	g_autoptr(GPtrArray) profiles = NULL;
 	guint i;
 
-	if (!axis_music_profiles(self->music, &profiles, error))
+	if (!axis_music_folders(self->music, &folders, error) || !axis_music_profiles(self->music, &profiles, error))
 		return FALSE;
+	for (i = 0; i < folders->len; i++) {
+		const AxisMusicFolder *folder = g_ptr_array_index(folders, i);
+		Choice *choice = g_new0(Choice, 1);
+
+		choice->id = folder->id;
+		choice->label = g_strdup(folder->label);
+		g_ptr_array_add(work->music_roots, choice);
+	}
 	for (i = 0; i < profiles->len; i++) {
 		const AxisMusicProfile *profile = g_ptr_array_index(profiles, i);
 		Choice *choice = g_new0(Choice, 1);
@@ -1153,14 +1163,12 @@ read_choices(
 			const AxisRootInfo *root = g_ptr_array_index(roots, i);
 			Choice *choice;
 
-			if (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV &&
-			    root->media_type != AXIS_MEDIA_MUSIC)
+			if (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV)
 				continue;
 			choice = g_new0(Choice, 1);
 			choice->id = root->id;
 			choice->label = g_strdup(root->name);
-			g_ptr_array_add(root->media_type == AXIS_MEDIA_TV ? work->series_roots :
-				root->media_type == AXIS_MEDIA_MUSIC ? work->music_roots : work->movie_roots, choice);
+			g_ptr_array_add(root->media_type == AXIS_MEDIA_TV ? work->series_roots : work->movie_roots, choice);
 		}
 	}
 	if (self->quality != NULL) {

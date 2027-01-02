@@ -1876,7 +1876,8 @@ axis_requests_set_defaults(
 	        " AND ($5::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
 	        "  AND mode IN ('keep', 'handover')))"
 	        " AND ($6::bigint = 0 OR EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint))"
-	        " AND ($7::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'))"
+	        " AND ($7::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'"
+	        "  AND mode = 'keep'))"
 	        " AND ($8::bigint = 0 OR EXISTS (SELECT 1 FROM music_profile WHERE id = $8::bigint))", G_N_ELEMENTS(values),
 	        params, &result, error)) {
 		written = FALSE;
