@@ -497,93 +497,34 @@ test_found_names(void)
 	g_assert_false(axis_import_part_marked("Dunmore.Part.Two.2024.mkv", 25, &part));
 }
 
-/* What counts as a song that keeps an album's download, and what an album's
- * run reads: the second is a part of the first. */
+/* The kinds of file that go with an album's download folder: these, and no
+ * other. */
 static void
-test_song_names(void)
+test_album_leftovers(void)
 {
-	static const struct
-	{
-		const gchar *name;
-		gboolean     song;
-		gboolean     read;
-	} names[] = {
-		{ "01 - Copperfen Nights.flac", TRUE, TRUE },
-		{ "...And the Tide.flac", TRUE, TRUE },
-		{ "02 - Lantern Weather.MP3", TRUE, TRUE },
-		{ "13 - Bonus.dsf", TRUE, FALSE },
-		{ "13 - Bonus.DFF", TRUE, FALSE },
-		{ "13 - Bonus.tta", TRUE, FALSE },
-		{ "13 - Bonus.tak", TRUE, FALSE },
-		{ "13 - Bonus.mpc", TRUE, FALSE },
-		{ "13 - Bonus.shn", TRUE, FALSE },
-		{ "Reading.m4b", TRUE, FALSE },
-		{ "13 - Bonus.mp2", TRUE, FALSE },
-		{ "cover.jpg", FALSE, FALSE },
-		{ "rip.log", FALSE, FALSE },
-		{ "Copperfen Nights.cue", FALSE, FALSE },
-		{ "Bonus disc.iso", FALSE, FALSE },
-		{ "flac", FALSE, FALSE },
-		{ ".flac", FALSE, FALSE },
+	static const gchar *const goes[] = {
+		"cover.jpg", "cover.jpeg", "cover.PNG", "a.gif", "a.webp", "a.bmp", "a.tif", "a.tiff", "a.nfo", "a.txt", "rip.log",
+		"a.cue", "a.m3u", "a.m3u8", "a.sfv", "a.md5", "a.accurip", "a.ffp", "a.lrc", "a.url", "a.par2",
+		"a.vol00+01.par2", "a.nzb", "...cover.jpg", "._01 - Copperfen Nights.flac", "._cover", ".DS_Store", "Thumbs.db",
+		"desktop.ini",
+	};
+	static const gchar *const keeps[] = {
+		"01 - Copperfen Nights.flac", "...And the Tide.flac", "13 - Bonus.dsf", "13 - Bonus.mp4", "booklet.pdf", "a.epub",
+		"a.rar", "a.r00", "a.001", "a.zip", "a.7z", "a.tar.gz", "a.iso", "a.exe", "12 - Last Ferry.flac.bak",
+		"b1946ac92492d2347c6235b4d2611184", "jpg", ".jpg", "a.jpg ", "a.jpg.", "a.", "._", "", "a.html", "a.torrent",
 	};
 	guint i;
 
-	for (i = 0; i < G_N_ELEMENTS(names); i++) {
-		g_test_message("%s", names[i].name);
-		g_assert_cmpint(axis_import_song_extension(names[i].name, strlen(names[i].name)), ==, names[i].song);
-		g_assert_cmpint(axis_import_audio_extension(names[i].name, strlen(names[i].name)), ==, names[i].read);
+	for (i = 0; i < G_N_ELEMENTS(goes); i++) {
+		g_test_message("%s", goes[i]);
+		g_assert_true(axis_import_album_leftover(goes[i], strlen(goes[i])));
 	}
-	g_assert_false(axis_import_song_extension(NULL, 0));
-}
-
-/* What counts as an archive that keeps an album's download: what an import
- * calls one (@archive), and more. */
-static void
-test_archive_names(void)
-{
-	static const struct
-	{
-		const gchar *name;
-		gboolean     keeps;
-		gboolean     archive;
-	} names[] = {
-		{ "Bonus disc.rar", TRUE, TRUE },
-		{ "Bonus disc.part01.RAR", TRUE, TRUE },
-		{ "Bonus disc.r00", TRUE, TRUE },
-		{ "Bonus disc.r99", TRUE, TRUE },
-		{ "Bonus disc.s00", TRUE, FALSE },
-		{ "Bonus disc.001", TRUE, TRUE },
-		{ "Bonus disc.7z.002", TRUE, TRUE },
-		{ "Bonus disc.zip", TRUE, TRUE },
-		{ "Bonus disc.z01", TRUE, FALSE },
-		{ "Bonus disc.7z", TRUE, TRUE },
-		{ "Bonus disc.tar", TRUE, TRUE },
-		{ "Bonus disc.tar.gz", TRUE, TRUE },
-		{ "Bonus disc.tgz", TRUE, TRUE },
-		{ "Bonus disc.tbz2", TRUE, FALSE },
-		{ "Bonus disc.txz", TRUE, FALSE },
-		{ "Bonus disc.tar.zst", TRUE, FALSE },
-		{ "Bonus disc.ace", TRUE, FALSE },
-		{ "...Bonus.rar", TRUE, FALSE },
-		{ "songs.par2", FALSE, FALSE },
-		{ "songs.vol00+01.par2", FALSE, FALSE },
-		{ "songs.sfv", FALSE, FALSE },
-		{ "songs.nfo", FALSE, FALSE },
-		{ "songs.nzb", FALSE, FALSE },
-		{ "songs.md5", FALSE, FALSE },
-		{ "01 - Copperfen Nights.mp3", FALSE, FALSE },
-		{ "cover.jpg", FALSE, FALSE },
-		{ "rar", FALSE, FALSE },
-	};
-	guint i;
-
-	for (i = 0; i < G_N_ELEMENTS(names); i++) {
-		g_test_message("%s", names[i].name);
-		g_assert_cmpint(axis_import_archive_extension(names[i].name, strlen(names[i].name)), ==, names[i].keeps);
-		g_assert_cmpint(axis_import_file_kind(names[i].name, strlen(names[i].name)) == AXIS_IMPORT_FILE_ARCHIVE, ==,
-			names[i].archive);
+	for (i = 0; i < G_N_ELEMENTS(keeps); i++) {
+		g_test_message("%s", keeps[i]);
+		g_assert_false(axis_import_album_leftover(keeps[i], strlen(keeps[i])));
 	}
-	g_assert_false(axis_import_archive_extension(NULL, 0));
+	g_assert_false(axis_import_album_leftover(NULL, 0));
+	g_assert_false(axis_import_album_leftover("a\0.jpg", 6));
 }
 
 #define IS_PROGRAM(name) axis_import_is_program((name), strlen(name))
@@ -2032,8 +1973,7 @@ main(int argc, char **argv)
 	g_test_add_func("/import/name/format", test_format);
 	g_test_add_func("/import/name/preview", test_preview);
 	g_test_add_func("/import/name/found-names", test_found_names);
-	g_test_add_func("/import/name/songs", test_song_names);
-	g_test_add_func("/import/name/archives", test_archive_names);
+	g_test_add_func("/import/name/album-leftovers", test_album_leftovers);
 	g_test_add_func("/import/name/programs", test_program_names);
 	g_test_add_func("/import/name/subtitles", test_subtitles);
 	g_test_add_func("/import/decide/film-and-sample", test_decide_film_and_sample);

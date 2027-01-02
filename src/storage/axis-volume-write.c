@@ -52,7 +52,10 @@
  *                inside a finished
  *                Usenet download's own folder, and then that folder
  *                (axis_volume_write_remove_folder(), after a survey of the
- *                whole tree that changes nothing); the one file of a Usenet
+ *                whole tree that changes nothing); of an album's, only the
+ *                names a survey accounted for, each while it is still the same
+ *                file, and each folder once the system says that it is empty
+ *                (axis_volume_write_remove_surveyed()); the one file of a Usenet
  *                job put straight into its category's folder, by its inode
  *                (axis_volume_write_remove_file()); a download's file whose
  *                verified copy is in the library, by its inode, size and both
@@ -3086,6 +3089,322 @@ axis_volume_write_remove_folder_since(
 	}
 	g_propagate_error(error, local);
 	return FALSE;
+}
+
+/* ── A download's leftover folder, name by name ─────────────────── */
+
+typedef struct
+{
+	gint    fd;	/* held since the survey */
+	gint    above;	/* the directory it is in: its index, or -1 for the parent given */
+	gchar  *name;
+	gchar  *path;	/* relative to the folder surveyed; "" for itself */
+	dev_t   dev;
+	ino_t   ino;
+} SurveyDir;
+
+typedef struct
+{
+	guint   dir;	/* index of the directory it is in */
+	gchar  *name;
+	dev_t   dev;
+	ino_t   ino;
+	off_t   size;
+} SurveyFile;
+
+struct _AxisVolumeSurvey
+{
+	gint     parent;
+	GArray  *dirs;	/* SurveyDir, each after the one it is in */
+	GArray  *files;	/* SurveyFile */
+	guint    seen;
+};
+
+static void
+survey_dir_clear(gpointer data)
+{
+	SurveyDir *dir = data;
+
+	if (dir->fd >= 0)
+		close(dir->fd);
+	g_free(dir->name);
+	g_free(dir->path);
+}
+
+static void
+survey_file_clear(gpointer data)
+{
+	g_free(((SurveyFile *)data)->name);
+}
+
+void
+axis_volume_survey_free(AxisVolumeSurvey *survey)
+{
+	if (survey == NULL)
+		return;
+	if (survey->parent >= 0)
+		close(survey->parent);
+	g_array_unref(survey->dirs);
+	g_array_unref(survey->files);
+	g_free(survey);
+}
+
+static gint
+by_name(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar *const *)a, *(const gchar *const *)b);
+}
+
+static gchar *
+beneath(
+	const gchar *path,
+	const gchar *name
+){
+	return path[0] != '\0' ? g_strconcat(path, "/", name, NULL) : g_strdup(name);
+}
+
+/* Opens the directory @name of @at, which must be the one @seen says, and
+ * adds it to the survey: its index, or -1 with @error, or with *@outcome set
+ * to what refuses. */
+static gint
+survey_open(
+	AxisVolumeGuard          *guard,
+	AxisVolumeSurvey         *survey,
+	gint                      at,
+	gint                      above,
+	const gchar              *name,
+	gchar                    *path,
+	const struct stat        *seen,
+	AxisVolumeSurveyOutcome  *outcome,
+	GError                  **error
+){
+	SurveyDir dir;
+	struct stat st;
+	GError *local = NULL;
+
+	dir.fd = openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	if (dir.fd < 0) {
+		system_error(error, errno, "Cannot open a folder of the download");
+		g_free(path);
+		return -1;
+	}
+	dir.above = above;
+	dir.name = g_strdup(name);
+	dir.path = path;
+	if (fstat(dir.fd, &st) != 0) {
+		system_error(error, errno, "Cannot look at a folder of the download");
+	} else if (!on_guard_fs(guard, dir.fd, &local)) {
+		if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
+			*outcome = AXIS_VOLUME_SURVEY_OTHER_FS;
+			g_error_free(local);
+		} else {
+			g_propagate_error(error, local);
+		}
+	} else if (st.st_ino != seen->st_ino || st.st_dev != seen->st_dev) {
+		not_contained(error, "A folder of the download changed while Axis looked at it.");
+	} else {
+		dir.dev = st.st_dev;
+		dir.ino = st.st_ino;
+		g_array_append_val(survey->dirs, dir);
+		return (gint)survey->dirs->len - 1;
+	}
+	survey_dir_clear(&dir);
+	return -1;
+}
+
+/* Everything in the directory @index, by name.  %FALSE as survey_open()
+ * says: nothing that cannot be read or looked at is passed over. */
+static gboolean
+survey_walk(
+	AxisVolumeGuard          *guard,
+	AxisVolumeSurvey         *survey,
+	gint                      index,
+	guint                     depth,
+	AxisVolumeSurveyJudge     judge,
+	gpointer                  data,
+	AxisVolumeSurveyOutcome  *outcome,
+	GError                  **error
+){
+	/* (The array moves as it grows: nothing of it is kept by address.) */
+	const gint fd = g_array_index(survey->dirs, SurveyDir, index).fd;
+	g_autofree gchar *here = g_strdup(g_array_index(survey->dirs, SurveyDir, index).path);
+	g_autoptr(GPtrArray) names = folder_names(fd);
+	guint i;
+
+	if (names == NULL)
+		return system_error(error, errno, "Cannot read a folder of the download");
+	g_ptr_array_sort(names, by_name);
+	for (i = 0; i < names->len; i++) {
+		const gchar *name = g_ptr_array_index(names, i);
+		g_autofree gchar *path = beneath(here, name);
+		SurveyFile file;
+		struct stat st;
+
+		if (++survey->seen > AXIS_VOLUME_FOLDER_ENTRIES) {
+			*outcome = AXIS_VOLUME_SURVEY_TOO_BIG;
+			return FALSE;
+		}
+		if (!look(fd, name, &st))
+			return system_error(error, errno, "Cannot look at a name in the download's folder");
+		if (S_ISDIR(st.st_mode)) {
+			gint child;
+
+			if (depth + 1 > AXIS_VOLUME_FOLDER_DEPTH || survey->dirs->len >= AXIS_VOLUME_SURVEY_FOLDERS) {
+				*outcome = AXIS_VOLUME_SURVEY_TOO_BIG;
+				return FALSE;
+			}
+			child = survey_open(guard, survey, fd, index, name, g_strdup(path), &st, outcome, error);
+			if (child < 0 || !survey_walk(guard, survey, child, depth + 1, judge, data, outcome, error))
+				return FALSE;
+			continue;
+		}
+		if (!judge(path, name, &st, data) || !S_ISREG(st.st_mode)) {
+			*outcome = AXIS_VOLUME_SURVEY_REFUSED;
+			return FALSE;
+		}
+		file.dir = (guint)index;
+		file.name = g_strdup(name);
+		file.dev = st.st_dev;
+		file.ino = st.st_ino;
+		file.size = st.st_size;
+		g_array_append_val(survey->files, file);
+	}
+	return TRUE;
+}
+
+AxisVolumeSurvey *
+axis_volume_write_survey_folder(
+	AxisVolumeGuard          *guard,
+	gint                      parent,
+	const gchar              *name,
+	guint64                   ino,
+	AxisVolumeSurveyJudge     judge,
+	gpointer                  data,
+	AxisVolumeSurveyOutcome  *outcome,
+	GError                  **error
+){
+	AxisVolumeSurvey *survey;
+	struct stat st;
+	gint top;
+
+	*outcome = AXIS_VOLUME_SURVEY_WHOLE;
+	if (!may_write(guard, parent, error))
+		return NULL;
+	if (!component_valid(name) || ino == 0) {
+		invalid(error, "Only a download's folder that was looked at can be surveyed.");
+		return NULL;
+	}
+	if (!look(parent, name, &st)) {
+		system_error(error, errno, "Cannot look at the download's folder");
+		return NULL;
+	}
+	if (!S_ISDIR(st.st_mode) || (guint64)st.st_ino != ino) {
+		not_contained(error, "The download's folder changed while Axis looked at it.");
+		return NULL;
+	}
+	survey = g_new0(AxisVolumeSurvey, 1);
+	survey->dirs = g_array_new(FALSE, FALSE, sizeof(SurveyDir));
+	g_array_set_clear_func(survey->dirs, survey_dir_clear);
+	survey->files = g_array_new(FALSE, FALSE, sizeof(SurveyFile));
+	g_array_set_clear_func(survey->files, survey_file_clear);
+	survey->parent = fcntl(parent, F_DUPFD_CLOEXEC, 0);
+	if (survey->parent < 0) {
+		system_error(error, errno, "Cannot hold the download's folder");
+		axis_volume_survey_free(survey);
+		return NULL;
+	}
+	top = survey_open(guard, survey, survey->parent, -1, name, g_strdup(""), &st, outcome, error);
+	if (top < 0 || !survey_walk(guard, survey, top, 0, judge, data, outcome, error)) {
+		axis_volume_survey_free(survey);
+		return NULL;
+	}
+	return survey;
+}
+
+gboolean
+axis_volume_write_remove_surveyed(
+	AxisVolumeGuard          *guard,
+	AxisVolumeSurvey         *survey,
+	AxisVolumeFolderOutcome  *outcome,
+	guint                    *removed,
+	gchar                   **where,
+	GError                  **error
+){
+	struct stat st;
+	guint i;
+
+	*outcome = AXIS_VOLUME_FOLDER_CHANGED;
+	*removed = 0;
+	*where = NULL;
+	if (!may_write(guard, survey->parent, error))
+		return FALSE;
+	/* The files, each while it is the very one the survey saw. */
+	for (i = 0; i < survey->files->len; i++) {
+		const SurveyFile *file = &g_array_index(survey->files, SurveyFile, i);
+		const SurveyDir *dir = &g_array_index(survey->dirs, SurveyDir, file->dir);
+
+		if (i > 0 && i % FOLDER_PROOF_EVERY == 0 && !proven(guard, error))
+			return FALSE;
+		if (!axis_volume_guard_writable(guard, error))
+			return FALSE;
+		if (!look(dir->fd, file->name, &st)) {
+			if (errno == ENOENT)
+				continue;
+			return system_error(error, errno, "Cannot look at a name in the download's folder");
+		}
+		if (!S_ISREG(st.st_mode) || st.st_dev != file->dev || st.st_ino != file->ino || st.st_size != file->size) {
+			*where = beneath(dir->path, file->name);
+			return TRUE;
+		}
+		if (unlinkat(dir->fd, file->name, 0) != 0) {
+			if (errno == ENOENT)
+				continue;
+			return system_error(error, errno, "Cannot remove a file of the download's folder");
+		}
+		(*removed)++;
+	}
+	/* The folders, deepest first (each stands after the one it is in), the
+	 * download's own last: the system refuses one that holds anything. */
+	for (i = survey->dirs->len; i > 0; i--) {
+		const SurveyDir *dir = &g_array_index(survey->dirs, SurveyDir, i - 1);
+		const gint at = dir->above >= 0 ? g_array_index(survey->dirs, SurveyDir, dir->above).fd : survey->parent;
+
+		if (!axis_volume_guard_writable(guard, error))
+			return FALSE;
+		if (!look(at, dir->name, &st)) {
+			if (errno == ENOENT)
+				continue;
+			return system_error(error, errno, "Cannot look at a folder of the download");
+		}
+		if (!S_ISDIR(st.st_mode) || st.st_dev != dir->dev || st.st_ino != dir->ino) {
+			*where = g_strdup(dir->path);
+			return TRUE;
+		}
+		if (unlinkat(at, dir->name, AT_REMOVEDIR) != 0) {
+			if (errno == ENOENT)
+				continue;
+			if (errno == ENOTEMPTY || errno == EEXIST) {
+				g_autoptr(GPtrArray) names = folder_names(dir->fd);
+
+				if (names != NULL && names->len > 0) {
+					g_ptr_array_sort(names, by_name);
+					*where = beneath(dir->path, g_ptr_array_index(names, 0));
+				} else {
+					*where = g_strdup(dir->path);
+				}
+				*outcome = AXIS_VOLUME_FOLDER_NOT_EMPTY;
+				return TRUE;
+			}
+			return system_error(error, errno, "Cannot remove a folder of the download");
+		}
+		if (dir->above >= 0)
+			(*removed)++;
+	}
+	sync_dir(survey->parent);
+	*outcome = AXIS_VOLUME_FOLDER_REMOVED;
+	return TRUE;
 }
 
 gboolean

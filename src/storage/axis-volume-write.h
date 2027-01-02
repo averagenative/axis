@@ -40,7 +40,9 @@
  * work area by its name of Axis's and its
  * inode; and the leftover folder of a finished Usenet download after its
  * import, with what is in it (axis_volume_write_remove_folder(): the caller
- * decides that it is one, by the rules of import/axis-import-folder.c), or
+ * decides that it is one, by the rules of import/axis-import-folder.c; an
+ * album's only name by name, as a survey accounted for them,
+ * axis_volume_write_remove_surveyed()), or
  * its one file when the client put it straight into the category's folder
  * (axis_volume_write_remove_file()); and, after a move across volumes, the
  * download's file whose verified copy is in the library
@@ -1382,6 +1384,107 @@ axis_volume_write_remove_folder_since(
 	AxisVolumeFolderOutcome   *outcome,
 	guint                     *removed,
 	GError                   **error
+);
+
+/* A survey holds each folder open: one of more folders than this is refused. */
+#define AXIS_VOLUME_SURVEY_FOLDERS 100
+
+/* What a survey found in a download's folder, each folder held open, for
+ * axis_volume_write_remove_surveyed(). */
+typedef struct _AxisVolumeSurvey AxisVolumeSurvey;
+
+/**
+ * AxisVolumeSurveyOutcome:
+ * @AXIS_VOLUME_SURVEY_WHOLE: every name in the folder was accounted for
+ * @AXIS_VOLUME_SURVEY_REFUSED: the judge refused a name, or it is not a
+ *   regular file
+ * @AXIS_VOLUME_SURVEY_OTHER_FS: another filesystem or mount is in it
+ * @AXIS_VOLUME_SURVEY_TOO_BIG: it is deeper than %AXIS_VOLUME_FOLDER_DEPTH, or
+ *   holds more than %AXIS_VOLUME_FOLDER_ENTRIES names or
+ *   %AXIS_VOLUME_SURVEY_FOLDERS folders
+ */
+typedef enum
+{
+	AXIS_VOLUME_SURVEY_WHOLE,
+	AXIS_VOLUME_SURVEY_REFUSED,
+	AXIS_VOLUME_SURVEY_OTHER_FS,
+	AXIS_VOLUME_SURVEY_TOO_BIG
+} AxisVolumeSurveyOutcome;
+
+/* Whether the file at @path (bytes, relative to the folder surveyed; @name is
+ * its last part) may be removed: asked of everything that is no folder, in the
+ * order of the names.  A file that is not a regular one is refused whatever
+ * this says; it is asked all the same, to say which it was. */
+typedef gboolean (*AxisVolumeSurveyJudge)(
+	const gchar       *path,
+	const gchar       *name,
+	const struct stat *st,
+	gpointer           data
+);
+
+/**
+ * axis_volume_write_survey_folder:
+ * @parent: the directory the folder is in, on the guard's filesystem
+ * @name: the folder's name in it (one component)
+ * @ino: the inode the folder must have (the caller looked at it; not 0)
+ * @judge: says of each file whether it may go
+ * @outcome: (out): what refused, when nothing is returned without an error
+ *
+ * The first half of the other removal of a whole folder, for one that goes
+ * only when everything in it is accounted for (an album's download, by the
+ * rules of import/axis-import-folder.c): looks at the whole tree, changing
+ * nothing, and remembers every file and folder in it.  Nothing is passed over:
+ * a folder that cannot be opened or read, or a name that cannot be looked at
+ * (one that went meanwhile too), is an error, and the caller tries again later.
+ *
+ * Returns: (nullable): the survey, when the judge let every file go; %NULL
+ *   with @error for what could not be looked at or a refusal of the guard, and
+ *   without one for what *@outcome says
+ */
+AxisVolumeSurvey *
+axis_volume_write_survey_folder(
+	AxisVolumeGuard          *guard,
+	gint                      parent,
+	const gchar              *name,
+	guint64                   ino,
+	AxisVolumeSurveyJudge     judge,
+	gpointer                  data,
+	AxisVolumeSurveyOutcome  *outcome,
+	GError                  **error
+);
+
+void
+axis_volume_survey_free(AxisVolumeSurvey *survey);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVolumeSurvey, axis_volume_survey_free)
+
+/**
+ * axis_volume_write_remove_surveyed:
+ * @outcome: (out): removed; changed (a name leads to another file or folder
+ *   than the survey saw, or its file has another size: it is left, and the
+ *   removal stops there); not empty (something is in a folder that the survey
+ *   did not see: the same)
+ * @removed: (out): how many names inside the folder were removed
+ * @where: (out) (nullable) (transfer full): what stopped it (bytes, relative to
+ *   the folder; "" for the folder itself)
+ *
+ * The second half: removes the files of @survey and nothing else, each by its
+ * name in the directory the survey holds open, and only while that name leads
+ * to the very file the survey saw (device, inode, size); then the folders,
+ * deepest first, each by one rmdir, which the system refuses for a folder that
+ * holds anything.  So what came into the folder after the survey stays, and
+ * the folder with it.  A name that went meanwhile is passed over.
+ *
+ * Returns: %FALSE only for a refusal of the guard or an error of the system
+ */
+gboolean
+axis_volume_write_remove_surveyed(
+	AxisVolumeGuard          *guard,
+	AxisVolumeSurvey         *survey,
+	AxisVolumeFolderOutcome  *outcome,
+	guint                    *removed,
+	gchar                   **where,
+	GError                  **error
 );
 
 /**

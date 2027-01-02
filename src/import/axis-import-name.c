@@ -924,15 +924,6 @@ axis_import_audio_extension(
 	return FALSE;
 }
 
-/* Those of other songs, which no run reads: the formats of SACD, of other
- * lossless and lossy coders, of surround tracks, and of a book or a show. */
-static const gchar *const other_song_extensions[] = {
-	".dsf", ".dff", ".tta", ".tak", ".mpc", ".mpp", ".shn", ".ofr", ".ofs", ".la", ".mp1", ".mp2", ".mpa", ".mpga",
-	".m4b", ".m4p", ".m4r", ".3ga", ".adts", ".aifc", ".caf", ".au", ".snd", ".w64", ".rf64", ".bwf", ".ac3", ".eac3",
-	".ec3", ".ac4", ".dts", ".dtshd", ".thd", ".truehd", ".mlp", ".ra", ".spx", ".amr", ".awb", ".aa", ".aax", ".aa3",
-	".oma", ".at3", ".at9", ".xwma", ".mogg", ".weba", NULL
-};
-
 static gboolean
 in_list(
 	const gchar        *ext,
@@ -947,17 +938,45 @@ in_list(
 	return FALSE;
 }
 
+/*
+ * What may go with an album's download folder though the import did not take
+ * it (axis-import-folder.c): every other file keeps the folder.  The one list
+ * of it, by the last extension in any case; guide page 05 repeats it.  Nothing
+ * on it holds music: what may (a video, a PDF, an archive, a disc image, a
+ * song of a format that Axis does not import, a name without an extension) is
+ * left out on purpose, and a kind that is not sure to be harmless is not added.
+ */
+static const gchar *const album_leftover_extensions[] = {
+	/* Pictures: the cover and the scans. */
+	".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+	/* Texts and sidecars: notes, the rip's log and cue sheet, play lists,
+	 * checksums, lyrics, links. */
+	".nfo", ".txt", ".log", ".cue", ".m3u", ".m3u8", ".sfv", ".md5", ".accurip", ".ffp", ".lrc", ".url",
+	/* Usenet's own. */
+	".par2", ".nzb",
+	NULL
+};
+
+/* What a desktop leaves (a Mac's "._" files too). */
+static const gchar *const album_leftover_names[] = { ".ds_store", "thumbs.db", "desktop.ini", NULL };
+
 gboolean
-axis_import_song_extension(
+axis_import_album_leftover(
 	const gchar *name,
 	gsize        length
 ){
 	g_autofree gchar *ext = NULL;
+	g_autofree gchar *lower = NULL;
 
-	if (name == NULL)
+	if (name == NULL || length == 0 || memchr(name, '\0', length) != NULL)
 		return FALSE;
+	if (length > 2 && name[0] == '.' && name[1] == '_')
+		return TRUE;
+	lower = lower_ascii(name, length);
+	if (in_list(lower, album_leftover_names))
+		return TRUE;
 	ext = axis_import_extension(name, length);
-	return in_list(ext, audio_extensions) || in_list(ext, other_song_extensions);
+	return in_list(ext, album_leftover_extensions);
 }
 
 static const gchar *const video_extensions[] = {
@@ -972,34 +991,6 @@ static const gchar *const subtitle_extensions[] = {
 static const gchar *const archive_extensions[] = {
 	".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zipx", ".lzh", ".arj", NULL
 };
-
-/* More kinds of archive, which only keep an album's download
- * (axis_import_archive_extension()); what an import calls an archive, and says
- * of one, stays the list above. */
-static const gchar *const other_archive_extensions[] = {
-	".ace", ".alz", ".arc", ".br", ".cab", ".cpio", ".egg", ".lha", ".lz", ".lz4", ".lzma", ".lzo", ".rar5", ".sit",
-	".sitx", ".taz", ".tb2", ".tbz", ".tbz2", ".tlz", ".txz", ".tz", ".tz2", ".tzst", ".z", ".zoo", ".zst", NULL
-};
-
-gboolean
-axis_import_archive_extension(
-	const gchar *name,
-	gsize        length
-){
-	g_autofree gchar *ext = NULL;
-
-	if (name == NULL)
-		return FALSE;
-	ext = axis_import_extension(name, length);
-	if (ext == NULL)
-		return FALSE;
-	if (in_list(ext, archive_extensions) || in_list(ext, other_archive_extensions))
-		return TRUE;
-	/* The numbered parts: .001, .r00 to .r99 and then .s00 to .z99 (of RAR),
-	 * .z01 (of ZIP), .a00 (of ARJ) and .c00 (of ACE). */
-	return strlen(ext) == 4 && g_ascii_isdigit(ext[2]) && g_ascii_isdigit(ext[3]) && (g_ascii_isdigit(ext[1]) ||
-		(ext[1] >= 'r' && ext[1] <= 'z') || ext[1] == 'a' || ext[1] == 'c');
-}
 
 /*
  * The extensions of a program, a script or a shortcut: a file that runs, or

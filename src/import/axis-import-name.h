@@ -315,23 +315,17 @@ axis_import_audio_extension(
 	gsize        length
 );
 
-/* Whether @name (bytes) has the extension of a song of any format, those
- * Axis does not import among them (.dsf .tta .mpc .m4b ...): what tells that
- * an album's download still holds one (axis-import-folder.c), and nothing of
- * what is imported. */
-gboolean
-axis_import_song_extension(
-	const gchar *name,
-	gsize        length
-);
+/* A file of the kinds below is deleted with an album's download folder up to
+ * this size; a larger one keeps the folder. */
+#define AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES ((guint64)20 * 1024 * 1024)
 
-/* Whether @name (bytes) has the extension of an archive or of a part of one:
- * those the import calls an archive (%AXIS_IMPORT_FILE_ARCHIVE) and more, a
- * name that begins with a dot too.  Not .par2, .sfv, .nfo or .nzb.  It tells
- * that an album's download still holds one (axis-import-folder.c), and nothing
- * of what is imported. */
+/* Whether a file of this name (bytes, without its folder) is one of the few
+ * harmless kinds that go with an album's download folder though the import did
+ * not take them: pictures, texts and sidecars, Usenet's own files, and what a
+ * desktop leaves (the table in axis-import-name.c).  Any other name keeps the
+ * folder (axis-import-folder.c). */
 gboolean
-axis_import_archive_extension(
+axis_import_album_leftover(
 	const gchar *name,
 	gsize        length
 );

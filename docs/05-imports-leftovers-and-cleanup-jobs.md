@@ -74,41 +74,60 @@ With the defaults, each import goes like this:
 
 ### What is left of an album's download
 
-Axis deletes the folder of an album's Usenet download, and of a torrent whose
-files it moved, with what is left in it, such as the cover, the cue sheet and
-the rip log. These files are deleted, as a movie's leftovers are. They don't
-go to the recycle folder.
+Axis deletes an album's download folder only when it can account for every
+file in it. One file that it can't account for keeps the whole folder. This is
+true for a Usenet download, for a torrent whose files Axis moved, and for a
+torrent that was hardlinked or copied and that its client no longer had when
+Axis asked it to remove the torrent.
 
-However the files were taken (moved, hardlinked or copied), Axis leaves the
-whole folder where it is when one of these is true:
+Axis accounts for these files:
 
-- It holds a song that the import did not file, of any size. A song in a
-  format that Axis doesn't import, such as `.dsf`, counts too. Axis tells a
-  song by the extension of its name. A download that fills in only the missing
-  songs of an album keeps its folder for this reason: the songs that the album
-  already had are still in it.
-- It holds an archive that the import did not take, of any size, because songs
-  can be packed in it. Axis tells an archive by the extension of its name:
-  `.rar` and its numbered parts (`.r00`, `.s00` and so on), `.zip` and its parts
-  (`.z01`), `.7z`, parts that are only numbered (`.001`), `.tar`, compressed
-  files such as `.gz`, `.tgz`, `.bz2`, `.xz` and `.zst`, and older kinds such as
-  `.ace`, `.arj`, `.cab` and `.lzh`. Files with the extensions `.par2`, `.sfv`,
-  `.nfo` and `.nzb` are not archives and don't keep the folder.
-- It holds any other file larger than 20 MiB that the import did not take,
-  such as a disc image, a video or a large scan.
+- The songs that the import filed, while the library still has each of them
+  where the import put it.
+- Small files of these kinds, each 20 MiB at most:
+  - Pictures: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp`, `.tif` and
+    `.tiff`
+  - Notes, logs, lists and checksums: `.nfo`, `.txt`, `.log`, `.cue`, `.m3u`,
+    `.m3u8`, `.sfv`, `.md5`, `.accurip`, `.ffp`, `.lrc` and `.url`
+  - Usenet's own files: `.par2` and `.nzb`
+  - What a desktop leaves: a Mac's `._` files and `.DS_Store`, `Thumbs.db` and
+    `desktop.ini`
+
+These small files are deleted with the folder. They don't go to the recycle
+folder.
+
+Axis leaves the folder where it is when one of these is true:
+
+- It holds anything else, of any size: a song that the import did not file, a
+  PDF, a video, an archive, a file with no extension or with one that isn't in
+  the list, or a link. A download that fills in only the missing songs of an
+  album keeps its folder for this reason: the songs that the album already had
+  are still in it.
+- It holds a file of the kinds in the list that is larger than 20 MiB.
 - A song that the import filed is no longer in the library where the import
   put it, or was written again there since, as **Fix tags** does.
-- Axis can't tell that the folder belongs to this download and to no other. For
-  a Usenet download, the folder must have the download's name. A number that
-  SABnzbd adds at the end, and differences in punctuation or capital letters,
-  don't matter. For every download, the folder stays when another download that
-  Axis knows has, or may still have, its files in it. It also stays when Axis
-  imported only the one file that the client reported, and not the folder around
-  it.
+- Its name isn't the download's name. A number that SABnzbd adds at the end,
+  and differences in punctuation or capital letters, don't matter. If a sorting
+  rule in SABnzbd names the folders, every album's folder stays. So does a
+  folder whose name the client cut short, or whose accented letters it
+  changed. For a torrent in qBittorrent, the folder must have the name that the
+  indexer gave the release. For a torrent in Deluge, the torrent's own name is
+  enough.
+- Another download that Axis knows has, or may still have, its files in the
+  folder.
+- Axis imported only the one file that the client reported, and not the folder
+  around it.
+- It holds more than 100 folders.
 
-While the library's disk can't be looked at, the folder waits, and Axis tries
-again every hour. The import's page says why a folder stays or waits. To delete
-a folder that stayed, see [Clear the leftovers](#clear-the-leftovers).
+When a file or a folder in it can't be read, or the library can't be looked
+at, the folder waits, and Axis tries again every hour. If something
+arrives in the folder while Axis deletes it, what arrived stays, and so does
+the folder.
+
+The import's page says in **Folder at the download client** (for a torrent,
+**Files left at the download client**) why a folder stays or waits, and names
+the first file that keeps it. To delete a folder that stayed, see
+[Clear the leftovers](#clear-the-leftovers).
 
 These rules are not about two kinds of download, which go whole, with any song
 in them that the import did not file:
@@ -119,8 +138,8 @@ in them that the import did not file:
   the torrent's files when Axis removes it. With **Leave it seeding**, nothing
   is deleted.
 
-For a movie, an episode or a book that was hardlinked or copied, a large file
-or an archive that the import did not take doesn't keep the folder.
+For a movie, an episode or a book that was hardlinked or copied, a file that
+the import did not take doesn't keep the folder.
 
 ### One disk for downloads and library
 

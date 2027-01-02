@@ -36,11 +36,16 @@
 #define _GNU_SOURCE
 #endif
 
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <stdarg.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "axis-test-books.h"
@@ -72,6 +77,10 @@
  * (test-music-replace.c): together they take longer than one may. */
 #ifndef ONLY_REPLACE
 #define ONLY_REPLACE FALSE
+#endif
+/* And test-music-leftovers (test-music-leftovers.c). */
+#ifndef ONLY_LEFTOVERS
+#define ONLY_LEFTOVERS FALSE
 #endif
 
 #define WAIT 5000
@@ -3181,8 +3190,10 @@ leave_beside(const gchar *dir)
  * removes.  @data: the protocol, how files are taken, and what else there is:
  *
  *  - "tags": the songs are filed with Axis's tags, as new files;
- *  - "title": the torrent is listed by another name than its folder's, which
- *    the torrent itself names;
+ *  - "title": the torrent is listed by another name than its folder's, and
+ *    nothing says that the folder is its own: it stays;
+ *  - "deluge": the same, and its client is Deluge, which makes a torrent's
+ *    place of the torrent's own name: the folder goes;
  *  - "seed": torrents are left seeding, so nothing of the download goes;
  *  - "song": a song that no import knows is put into the folder while the
  *    album is filed: the folder stays, with everything in it;
@@ -3200,7 +3211,9 @@ test_leftovers(Fixture *fx, gconstpointer data)
 	gboolean seed = g_strcmp0(how[2], "seed") == 0;
 	gboolean song = g_strcmp0(how[2], "song") == 0;
 	gboolean has = g_strcmp0(how[2], "has") == 0;
-	gboolean stays = seed || song || has;
+	gboolean title = g_strcmp0(how[2], "title") == 0;
+	gboolean deluge = g_strcmp0(how[2], "deluge") == 0;
+	gboolean stays = seed || song || has || title;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *dir = download_dir(fx, FLAC);
 	g_autofree gchar *beside = download_dir(fx, "another");
@@ -3230,9 +3243,16 @@ test_leftovers(Fixture *fx, gconstpointer data)
 		g_clear_pointer(&said, g_free);
 	}
 	if (torrent) {
-		g_assert_true(axis_downloads_add_kind(fx->downloads, axis_test_download_kind(AXIS_DOWNLOAD_TORRENT), &error));
+		static AxisDownloadKindInfo named;
+
+		/* (The fixture's kind, by Deluge's name for "deluge".) */
+		named = *axis_test_download_kind(AXIS_DOWNLOAD_TORRENT);
+		if (deluge)
+			named.name = "deluge";
+		g_assert_true(axis_downloads_add_kind(fx->downloads, &named, &error));
 		g_assert_no_error(error);
-		axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'fixture'");
+		axis_test_db_exec(fx->t->db, deluge ? "UPDATE download_client SET kind = 'deluge'" :
+			"UPDATE download_client SET kind = 'fixture'");
 		/* (Asked again, it says that it let go of the torrent.) */
 		axis_test_download_fake_say_gone(fx->fake, TRUE);
 	}
@@ -3245,7 +3265,7 @@ test_leftovers(Fixture *fx, gconstpointer data)
 		axis_test_db_exec(fx->t->db, "UPDATE download SET protocol = 'torrent'");
 		axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'torrent'");
 	}
-	if (g_strcmp0(how[2], "title") == 0)
+	if (title || deluge)
 		axis_test_db_exec(fx->t->db, "UPDATE download SET release_name = 'Copperfen Nights, as the indexer lists it'");
 	if (song)
 		puts_meanwhile(fx, theirs, NULL);
@@ -3271,6 +3291,8 @@ test_leftovers(Fixture *fx, gconstpointer data)
 		g_assert_true(g_file_test(theirs, G_FILE_TEST_IS_REGULAR));
 		assert_contains(text, "it holds a song the import did not take (theirs.flac");
 	}
+	if (title)
+		assert_contains(text, "it is not named as the download is (Copperfen Nights, as the indexer lists it)");
 	if (has) {
 		g_autofree gchar *first = download_track(fx, FLAC, 1);
 
@@ -3360,14 +3382,14 @@ review_sparse(const gchar *path, goffset size)
  * so copied), then what else is in the folder, or what happens once the import
  * is recorded.  The folder stays, whole, but for:
  *
- *  - "link": a link goes with it, its target stays;
- *  - "edge": a file of 20 MiB to the byte goes with it ("large" has one byte
+ *  - "edge": a scan of 20 MiB to the byte goes with it ("large" has one byte
  *    more, and stays);
  *  - "unplugged": the library's disk is away, so it waits, and goes once the
  *    disk is back.
  *
  * "large-songs": the songs are recorded as of 400 MB each, which changes
- * nothing of the limit for other files.  "forgotten": the index has no row of
+ * nothing of the limit for other files; those still in the download are then
+ * not the files that the import recorded.  "forgotten": the index has no row of
  * the songs any more.
  */
 static void
@@ -3404,33 +3426,35 @@ test_review_leftovers(Fixture *fx, gconstpointer data)
 	} else if (strcmp(how[1], "dsf") == 0) {
 		extra = g_build_filename(dir, "13 - Bonus.dsf", NULL);
 		review_sparse(extra, 60 * 1024 * 1024);
-		says = "it holds a song the import did not take (13 - Bonus.dsf";
+		says = "it holds a file the import did not take (13 - Bonus.dsf";
 	} else if (strcmp(how[1], "iso") == 0) {
 		extra = g_build_filename(dir, "Bonus disc.iso", NULL);
 		review_sparse(extra, 600 * 1024 * 1024);
-		says = "Bonus disc.iso";
+		says = "it holds a file the import did not take (Bonus disc.iso";
 	} else if (strcmp(how[1], "edge") == 0 || strcmp(how[1], "large") == 0) {
-		extra = g_build_filename(dir, "booklet.pdf", NULL);
+		extra = g_build_filename(dir, "booklet.TIF", NULL);
 		review_sparse(extra, 20 * 1024 * 1024 + (how[1][0] == 'l' ? 1 : 0));
-		says = "booklet.pdf";
+		says = "it holds a file larger than 20 MiB that the import did not take (booklet.TIF";
 	} else if (strcmp(how[1], "large-songs") == 0) {
-		extra = g_build_filename(dir, "booklet.pdf", NULL);
+		extra = g_build_filename(dir, "booklet.tif", NULL);
 		review_sparse(extra, 30 * 1024 * 1024);
 		review_meanwhile(fx, how[1]);
-		says = "booklet.pdf";
+		says = strcmp(how[0], "move") == 0 ? "it holds a file larger than 20 MiB that the import did not take (booklet.tif" :
+			"it holds a song the import did not take (01 - Copperfen Nights.flac";
 	} else if (strcmp(how[1], "link") == 0) {
 		extra = g_build_filename(dir, "linked.flac", NULL);
 		axis_test_write_named(fx->music_dir, "outside.flac", "made up");
 		g_free(outside);
 		outside = g_build_filename(fx->music_dir, "outside.flac", NULL);
 		g_assert_cmpint(symlink(outside, extra), ==, 0);
+		says = "it holds a symbolic link (linked.flac)";
 	} else if (strcmp(how[1], "nested") == 0) {
 		extra = g_build_filename(dir, "CD2", "01 - Other.flac", NULL);
 		puts_meanwhile(fx, extra, NULL);
 	} else if (strcmp(how[1], "gone") == 0) {
 		extra = download_track(fx, FLAC, 1);
 		review_meanwhile(fx, how[1]);
-		says = strcmp(how[0], "move") == 0 ? "is not there as it was placed" : "is not there as it was filed";
+		says = "is not there as it was filed";
 	} else if (strcmp(how[1], "forgotten") == 0) {
 		extra = download_track(fx, FLAC, 1);
 		review_meanwhile(fx, how[1]);
@@ -3458,7 +3482,7 @@ test_review_leftovers(Fixture *fx, gconstpointer data)
 	}
 	if (strcmp(how[1], "unplugged") == 0) {
 		assert_starts(what, "waiting: ");
-		assert_contains(what, "the library's volume cannot be looked at");
+		assert_contains(what, "the library cannot be looked at");
 		g_assert_true(g_file_test(extra, G_FILE_TEST_IS_REGULAR));
 		axis_test_library_plug(fx->t, meanwhile.disk, "disk2");
 		g_clear_pointer(&meanwhile.disk, g_free);
@@ -3469,8 +3493,7 @@ test_review_leftovers(Fixture *fx, gconstpointer data)
 	}
 	if (strcmp(how[1], "link") == 0) {
 		g_assert_true(g_file_test(outside, G_FILE_TEST_IS_REGULAR));
-		g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
-		return;
+		g_assert_true(g_file_test(extra, G_FILE_TEST_IS_SYMLINK));
 	}
 	g_assert_true(g_file_test(strcmp(data, "move/gone") == 0 ? dir : extra, G_FILE_TEST_EXISTS));
 	assert_starts(what, "left: ");
@@ -3699,12 +3722,12 @@ test_review_b(Fixture *fx, gconstpointer data)
 
 			review_sparse(path, 15000000);
 		}
-		says = "it holds an archive the import did not take (Bonus disc.part";
+		says = "it holds a file the import did not take (Bonus disc.part01.rar";
 	} else if (strcmp(how[1], "small-zip") == 0) {
 		g_autofree gchar *path = g_build_filename(dir, "...Bonus.zip", NULL);
 
 		review_sparse(path, 1000);
-		says = "it holds an archive the import did not take (...Bonus.zip";
+		says = "it holds a file the import did not take (...Bonus.zip";
 	} else if (strcmp(how[1], "repair") == 0) {
 		static const gchar *const names[] = { "songs.par2", "songs.vol00+01.par2", "songs.sfv", "songs.nfo", "songs.nzb" };
 		guint i;
@@ -3798,8 +3821,8 @@ test_review_b_shared(Fixture *fx, gconstpointer data)
  *    writes one, without and with the number it adds: it is the job's own, and
  *    goes.
  *
- * The book beside the song is not the download's, and stays with a folder that
- * is not the download's own.
+ * The picture beside the song, of a kind that goes with an album's folder, is
+ * not the download's when the folder is not, and stays then.
  */
 static void
 test_review_b_folder(Fixture *fx, gconstpointer data)
@@ -3813,7 +3836,7 @@ test_review_b_folder(Fixture *fx, gconstpointer data)
 		"Dunmore Vale" : "Shelf";
 	g_autofree gchar *place = reported ? g_strdup(name) : g_strconcat(name, "/01 - Copperfen Nights.flac", NULL);
 	g_autofree gchar *dir = download_dir(fx, name);
-	g_autofree gchar *book = g_build_filename(dir, "The Saltmere Ledger.epub", NULL);
+	g_autofree gchar *picture = g_build_filename(dir, "The Saltmere Ledger.jpg", NULL);
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *what = NULL;
 	gint64 album;
@@ -3830,7 +3853,7 @@ test_review_b_folder(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE meta_music_medium SET track_count = 1");
 	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET track_count = 1, media_count = 1");
 	make_tracks(fx, dir, tagged, 1, 1);
-	review_sparse(book, 3 * 1024 * 1024);
+	review_sparse(picture, 3 * 1024 * 1024);
 	made = download(fx, album, place);
 	g_free(q(fx, "UPDATE download SET release_name = '%s' WHERE id = %" G_GINT64_FORMAT " RETURNING id", release, made));
 	id = import_of(fx, made);
@@ -3843,7 +3866,7 @@ test_review_b_folder(Fixture *fx, gconstpointer data)
 	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
 	/* (The import looked through the folder: it did not take the file alone.) */
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE right(source_path, 5) = '.flac'"), ==, 0);
-	g_assert_cmpint(g_file_test(book, G_FILE_TEST_IS_REGULAR), ==, !own);
+	g_assert_cmpint(g_file_test(picture, G_FILE_TEST_IS_REGULAR), ==, !own);
 	g_assert_cmpint(g_file_test(dir, G_FILE_TEST_EXISTS), ==, !own);
 	assert_starts(what, own ? "done: " : "left: ");
 	if (!own)
@@ -3887,6 +3910,302 @@ test_review_b_seed_tags(Fixture *fx, gconstpointer data)
 	text = q(fx, "SELECT coalesce(folder_removal_text, '-') FROM import WHERE id = %" G_GINT64_FORMAT, id);
 	g_test_message("seed-tags: %s", text);
 	assert_contains(text, "The library's files are files of their own and are in place.");
+}
+
+/* ── The third review of pull request 293 ───────────────────────── */
+
+/* How many more times each of these fails, as a disk or a process that has too
+ * many files open would make it: the opening of a folder "Bonus" and of the
+ * album's folder in the library, the look at a file "unseen.jpg", and the reading of a folder "Bonus" (told by its inode). */
+static gint fail_open;
+static gint fail_library;
+static gint fail_look;
+static gint fail_read;
+static guint64 fail_read_ino;
+
+/* (These take the place of the C library's in this program.) */
+int
+openat(int dir, const char *name, int flags, ...)
+{
+	int mode = 0;
+
+	if ((flags & (O_CREAT | O_TMPFILE)) != 0) {
+		va_list list;
+
+		va_start(list, flags);
+		mode = va_arg(list, int);
+		va_end(list);
+	}
+	if (strcmp(name, "Bonus") == 0 && g_atomic_int_get(&fail_open) > 0) {
+		g_atomic_int_add(&fail_open, -1);
+		errno = EMFILE;
+		return -1;
+	}
+	if (strcmp(name, "Copperfen Nights (2019)") == 0 && g_atomic_int_get(&fail_library) > 0) {
+		g_atomic_int_add(&fail_library, -1);
+		errno = EMFILE;
+		return -1;
+	}
+	return (int)syscall(SYS_openat, dir, name, flags, mode);
+}
+
+int
+fstatat(int dir, const char *name, struct stat *st, int flags)
+{
+	static gsize real;
+
+	if (strcmp(name, "unseen.jpg") == 0 && g_atomic_int_get(&fail_look) > 0) {
+		g_atomic_int_add(&fail_look, -1);
+		errno = EIO;
+		return -1;
+	}
+	if (g_once_init_enter(&real))
+		g_once_init_leave(&real, (gsize)dlsym(RTLD_NEXT, "fstatat"));
+	return ((int (*)(int, const char *, struct stat *, int))real)(dir, name, st, flags);
+}
+
+struct dirent *
+readdir(DIR *stream)
+{
+	static gsize real;
+	struct stat st;
+
+	if (g_atomic_int_get(&fail_read) > 0 && fstat(dirfd(stream), &st) == 0 && (guint64)st.st_ino == fail_read_ino) {
+		g_atomic_int_add(&fail_read, -1);
+		errno = EIO;
+		return NULL;
+	}
+	if (g_once_init_enter(&real))
+		g_once_init_leave(&real, (gsize)dlsym(RTLD_NEXT, "readdir"));
+	return ((struct dirent *(*)(DIR *))real)(stream);
+}
+
+static struct
+{
+	const gchar *what;
+	gchar       *dir;	/* the download's folder */
+} review_c;
+
+static AxisImportHookVerdict
+review_c_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	g_autofree gchar *bonus = g_build_filename(review_c.dir, "Bonus", NULL);
+	g_autofree gchar *cover = g_build_filename(review_c.dir, "cover.jpg", NULL);
+	g_autofree gchar *other = g_build_filename(review_c.dir, "other.jpg", NULL);
+
+	(void)file_id;
+	if (g_strcmp0(step, "recorded") == 0) {
+		struct stat st;
+
+		if (strcmp(review_c.what, "open-once") == 0 || strcmp(review_c.what, "open-once-goes") == 0) {
+			g_atomic_int_set(&fail_open, 1);
+		} else if (strcmp(review_c.what, "look-once-goes") == 0) {
+			g_atomic_int_set(&fail_look, 1);
+		} else if (strcmp(review_c.what, "library-once-goes") == 0) {
+			g_atomic_int_set(&fail_library, 1);
+		} else if (strcmp(review_c.what, "read-once") == 0) {
+			g_assert_cmpint(stat(bonus, &st), ==, 0);
+			fail_read_ino = (guint64)st.st_ino;
+			g_atomic_int_set(&fail_read, 1);
+		} else if (strcmp(review_c.what, "replaced") == 0) {
+			g_autofree gchar *away = g_strconcat(review_c.dir, " (away)", NULL);
+
+			g_assert_cmpint(g_rename(review_c.dir, away), ==, 0);
+			g_assert_cmpint(g_mkdir(review_c.dir, 0755), ==, 0);
+			axis_test_write_named(review_c.dir, "cover.jpg", "another's");
+		} else if (strcmp(review_c.what, "put-back") == 0) {
+			g_autofree gchar *filed = g_build_filename(((Fixture *)data)->music_dir, ALBUM_DIR
+				"/01 - Copperfen Nights.flac", NULL);
+			g_autofree gchar *back = g_build_filename(review_c.dir, "01 - Copperfen Nights.flac", NULL);
+
+			g_assert_cmpint(link(filed, back), ==, 0);
+		} else if (strcmp(review_c.what, "other-inode") == 0) {
+			g_free(q(data, "UPDATE import_file SET inode = inode + 1 WHERE import_id = %" G_GINT64_FORMAT
+				" AND role = 'track' AND path LIKE '01%%' RETURNING id", import_id));
+		}
+	}
+	/* Everything in the folder is accounted for, and it is about to go. */
+	if (g_strcmp0(step, "album_surveyed") == 0) {
+		if (strcmp(review_c.what, "arrives") == 0) {
+			axis_test_write_named(review_c.dir, "arrived.jpg", "another's");
+		} else if (strcmp(review_c.what, "arrives-below") == 0) {
+			axis_test_write_named(bonus, "arrived.jpg", "another's");
+		} else if (strcmp(review_c.what, "swapped") == 0) {
+			/* (Of the same size, another file.) */
+			axis_test_write_named(review_c.dir, "other.jpg", "made up");
+			g_assert_cmpint(g_rename(other, cover), ==, 0);
+		} else if (strcmp(review_c.what, "grown") == 0) {
+			g_assert_cmpint(truncate(cover, 4096), ==, 0);
+		}
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * @data: how files are taken, then what is in the folder, or happens to it.
+ * What is named in @extra stays, and so does the folder, but with "*-goes":
+ * something in the folder could not be looked at once, so it waits, and it goes
+ * at the next run.
+ */
+static void
+test_review_c(Fixture *fx, gconstpointer data)
+{
+	/* A file of a kind that is not accounted for keeps the folder, however
+	 * small it is. */
+	static const struct
+	{
+		const gchar *what;
+		const gchar *name;
+		goffset      size;
+	} kept[] = {
+		{ "mp4", "13 - Bonus.mp4", 8 * 1024 * 1024 },
+		{ "pdf", "booklet.pdf", 1000 },
+		{ "zip", "Bonus.zip", 1000 },
+		{ "unknown", "12 - Last Ferry.flac.bak", 1000 },
+		{ "bare", "b1946ac92492d2347c6235b4d2611184", 1000 },
+	};
+	g_auto(GStrv) how = g_strsplit(data, "/", 2);
+	gboolean stripped = strcmp(how[1], "stripped") == 0;
+	gboolean opens = g_str_has_prefix(how[1], "open") || strcmp(how[1], "read-once") == 0;
+	gboolean once = strstr(how[1], "-once") != NULL;
+	gboolean goes = g_str_has_suffix(how[1], "-goes");
+	const gchar *name = stripped ? "FLAC" : FLAC;
+	g_autofree gchar *dir = download_dir(fx, name);
+	g_autofree gchar *bonus = g_build_filename(dir, "Bonus", NULL);
+	g_autofree gchar *extra = NULL;
+	g_autofree gchar *says = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *what = NULL;
+	gint64 album;
+	gint64 made;
+	gint64 id;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	import_set(fx, AXIS_IMPORT_SETTING_TAKE, how[0]);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	if (stripped)
+		axis_test_download_fake_say_gone(fx->fake, TRUE);
+	album = copperfen(fx);
+	make_tracks(fx, dir, tagged, 1, 12);
+	axis_test_write_named(dir, "cover.jpg", "made up");
+	for (i = 0; i < G_N_ELEMENTS(kept); i++) {
+		if (strcmp(how[1], kept[i].what) == 0) {
+			extra = g_build_filename(dir, kept[i].name, NULL);
+			review_sparse(extra, kept[i].size);
+			says = g_strdup_printf("left: Its folder was left where it is: it holds a file the import did not take (%s, ",
+				kept[i].name);
+		}
+	}
+	if (strcmp(how[1], "missing") == 0) {
+		g_autofree gchar *last = download_track(fx, FLAC, 12);
+
+		/* The last song of the album itself, its name never put right. */
+		extra = g_build_filename(dir, "b1946ac92492d2347c6235b4d2611184", NULL);
+		g_assert_cmpint(g_rename(last, extra), ==, 0);
+		says = g_strdup("it holds a file the import did not take (b1946ac92492d2347c6235b4d2611184");
+	} else if (strcmp(how[1], "no-extension") == 0 || (opens && !goes)) {
+		g_autofree gchar *one = download_track(fx, FLAC, 1);
+		g_autofree gchar *bytes = NULL;
+		gsize n = 0;
+
+		/* A real song: one whose name on Usenet was never put right, or one in
+		 * a folder that cannot be opened or read once. */
+		if (opens) {
+			g_assert_cmpint(g_mkdir_with_parents(bonus, 0755), ==, 0);
+			extra = g_build_filename(bonus, "...Bonus.flac", NULL);
+			says = g_strdup("it holds a song the import did not take (Bonus/...Bonus.flac");
+		} else {
+			extra = g_build_filename(dir, "b1946ac92492d2347c6235b4d2611184", NULL);
+			says = g_strdup("it holds a file the import did not take (b1946ac92492d2347c6235b4d2611184");
+		}
+		g_assert_true(g_file_get_contents(one, &bytes, &n, NULL));
+		g_assert_true(g_file_set_contents(extra, bytes, (gssize)n, NULL));
+	} else if (goes || strcmp(how[1], "arrives-below") == 0) {
+		g_assert_cmpint(g_mkdir_with_parents(bonus, 0755), ==, 0);
+		axis_test_write_named(bonus, "unseen.jpg", "made up");
+		extra = g_build_filename(bonus, goes ? "unseen.jpg" : "arrived.jpg", NULL);
+		if (!goes)
+			says = g_strdup("something arrived in the folder while Axis deleted what it had accounted for "
+				"(Bonus/arrived.jpg)");
+	} else if (strcmp(how[1], "arrives") == 0) {
+		extra = g_build_filename(dir, "arrived.jpg", NULL);
+		says = g_strdup("something arrived in the folder while Axis deleted what it had accounted for (arrived.jpg)");
+	} else if (strcmp(how[1], "swapped") == 0 || strcmp(how[1], "grown") == 0) {
+		extra = g_build_filename(dir, "cover.jpg", NULL);
+		says = g_strdup("something in the folder changed while Axis deleted what it had accounted for (cover.jpg)");
+	} else if (strcmp(how[1], "replaced") == 0) {
+		/* (Another folder of that name, with a picture.) */
+		extra = g_build_filename(dir, "cover.jpg", NULL);
+		says = g_strdup(strcmp(how[0], "move") == 0 ? "it is not the folder the import walked" :
+			"the songs Axis imported from it are not in it any more");
+	} else if (strcmp(how[1], "put-back") == 0) {
+		/* (A song at the place of one that the import moved out is not the
+		 * import's, whatever its inode.) */
+		extra = g_build_filename(dir, "01 - Copperfen Nights.flac", NULL);
+		says = g_strdup("it holds a song the import did not take (01 - Copperfen Nights.flac");
+	} else if (strcmp(how[1], "other-inode") == 0) {
+		/* (A song the import renamed has the very inode the download's had.) */
+		extra = g_build_filename(dir, "cover.jpg", NULL);
+		says = g_strdup("is not there as it was filed");
+	} else if (stripped) {
+		/* What a torrent of a person's own, no longer at the client, left: the
+		 * folder's name alone tells that it is not the download's, for the
+		 * picture is of a kind that goes with an album's. */
+		extra = g_build_filename(dir, "The Saltmere Ledger.jpg", NULL);
+		review_sparse(extra, 3 * 1024 * 1024);
+		says = g_strdup("it is not named as the download is (" FLAC ")");
+	}
+	g_assert_nonnull(extra);
+	if (stripped) {
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_downloads_add_kind(fx->downloads, axis_test_download_kind(AXIS_DOWNLOAD_TORRENT), &error));
+		g_assert_no_error(error);
+		axis_test_db_exec(fx->t->db, "UPDATE download_client SET kind = 'fixture'");
+	}
+	made = download(fx, album, name);
+	if (stripped) {
+		axis_test_db_exec(fx->t->db, "UPDATE download SET protocol = 'torrent', release_name = '" FLAC "'");
+		axis_test_db_exec(fx->t->db, "UPDATE music_grab SET protocol = 'torrent'");
+	}
+	id = import_of(fx, made);
+	review_c.what = how[1];
+	review_c.dir = dir;
+	axis_import_set_hook(fx->import, review_c_hook, fx);
+	said = run(fx, id);
+	if (strcmp(how[1], "missing") == 0) {
+		assert_starts(said, "blocked music_part");
+		g_free(said);
+		said = answer(fx, album, id, NULL);
+	}
+	first = q(fx, "SELECT coalesce(folder_removal, '-') || ': ' || coalesce(folder_removal_text, '-') FROM import"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, NULL, NULL));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	what = q(fx, "SELECT coalesce(folder_removal, '-') || ': ' || coalesce(folder_removal_text, '-') FROM import"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	g_test_message("%s: %s | %s", (const gchar *)data, first, what);
+	assert_starts(said, "imported");
+	g_assert_cmpint(g_atomic_int_get(&fail_open) + g_atomic_int_get(&fail_look) + g_atomic_int_get(&fail_read) +
+		g_atomic_int_get(&fail_library), ==, 0);
+	if (once) {
+		assert_starts(first, "waiting: ");
+		assert_contains(first, strcmp(how[1], "library-once-goes") == 0 ? "the library cannot be looked at" :
+			"not everything in it could be looked at");
+	}
+	g_assert_cmpint(g_file_test(extra, G_FILE_TEST_IS_REGULAR), ==, !goes);
+	g_assert_cmpint(g_file_test(dir, G_FILE_TEST_IS_DIR), ==, !goes);
+	assert_starts(what, goes ? "done: " : "left: ");
+	if (!goes)
+		assert_contains(what, says);
+	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
 }
 
 /* An MP3 album as a store sells it: CBR at 160 kbit/s (which the profile
@@ -8551,21 +8870,11 @@ add_replace_cases(void)
 	AXIS_TEST_ADD_DB_CASE("/music/replace/originals-promise", Fixture, "30:2:2", test_replace_originals_promise);
 }
 
-int
-main(int argc, char *argv[])
+/* The cases of test-music-leftovers: what becomes of an album's download at its
+ * client. */
+static void
+add_leftover_cases(void)
 {
-	g_test_init(&argc, &argv, NULL);
-
-	if (ONLY_REPLACE) {
-		add_replace_cases();
-		return g_test_run();
-	}
-	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
-	AXIS_TEST_ADD_DB_CASE("/import/music-rename-waits", Fixture, NULL, test_rename_waits);
-	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
-	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
-	AXIS_TEST_ADD_DB_CASE("/music/import/two-stranded", Fixture, NULL, test_two_stranded);
-	AXIS_TEST_ADD_DB_CASE("/music/import/soulseek-folder", Fixture, NULL, test_soulseek_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/review293/move-dots", Fixture, "move/dots", test_review_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/review293/move-dsf", Fixture, "move/dsf", test_review_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/review293/move-iso", Fixture, "move/iso", test_review_leftovers);
@@ -8621,6 +8930,46 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/folder/move-numbered", Fixture, "move/numbered", test_review_b_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/shared", Fixture, NULL, test_review_b_shared);
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/seed-tags", Fixture, NULL, test_review_b_seed_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-no-extension", Fixture, "move/no-extension", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-no-extension", Fixture, "hardlink/no-extension", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-mp4", Fixture, "move/mp4", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-mp4", Fixture, "hardlink/mp4", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-missing", Fixture, "move/missing", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-missing", Fixture, "hardlink/missing", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-stripped", Fixture, "move/stripped", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-open", Fixture, "move/open", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-open", Fixture, "hardlink/open", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-open-once", Fixture, "move/open-once", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-open-once", Fixture, "hardlink/open-once", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-pdf", Fixture, "move/pdf", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-pdf", Fixture, "hardlink/pdf", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-zip", Fixture, "move/zip", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-zip", Fixture, "hardlink/zip", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-unknown", Fixture, "move/unknown", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-unknown", Fixture, "hardlink/unknown", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-bare", Fixture, "move/bare", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-bare", Fixture, "hardlink/bare", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-open-once-goes", Fixture, "move/open-once-goes", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-open-once-goes", Fixture, "hardlink/open-once-goes", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-look-once-goes", Fixture, "move/look-once-goes", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-look-once-goes", Fixture, "hardlink/look-once-goes", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-library-once-goes", Fixture, "move/library-once-goes", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-library-once-goes", Fixture, "hardlink/library-once-goes",
+		test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-read-once", Fixture, "move/read-once", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-read-once", Fixture, "hardlink/read-once", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-arrives", Fixture, "move/arrives", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-arrives", Fixture, "hardlink/arrives", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-arrives-below", Fixture, "move/arrives-below", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-arrives-below", Fixture, "hardlink/arrives-below", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-swapped", Fixture, "move/swapped", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-swapped", Fixture, "hardlink/swapped", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-replaced", Fixture, "move/replaced", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-replaced", Fixture, "hardlink/replaced", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-put-back", Fixture, "move/put-back", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-other-inode", Fixture, "move/other-inode", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/move-grown", Fixture, "move/grown", test_review_c);
+	AXIS_TEST_ADD_DB_CASE("/music/review293c/hardlink-grown", Fixture, "hardlink/grown", test_review_c);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-move", Fixture, "usenet/move", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-move-tags", Fixture, "usenet/move/tags", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-move-song", Fixture, "usenet/move/song", test_leftovers);
@@ -8631,6 +8980,28 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move", Fixture, "torrent/move", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move-title", Fixture, "torrent/move/title", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move-seed", Fixture, "torrent/move/seed", test_leftovers);
+	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move-deluge", Fixture, "torrent/move/deluge", test_leftovers);
+}
+
+int
+main(int argc, char *argv[])
+{
+	g_test_init(&argc, &argv, NULL);
+
+	if (ONLY_REPLACE) {
+		add_replace_cases();
+		return g_test_run();
+	}
+	if (ONLY_LEFTOVERS) {
+		add_leftover_cases();
+		return g_test_run();
+	}
+	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
+	AXIS_TEST_ADD_DB_CASE("/import/music-rename-waits", Fixture, NULL, test_rename_waits);
+	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
+	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
+	AXIS_TEST_ADD_DB_CASE("/music/import/two-stranded", Fixture, NULL, test_two_stranded);
+	AXIS_TEST_ADD_DB_CASE("/music/import/soulseek-folder", Fixture, NULL, test_soulseek_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
 	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);

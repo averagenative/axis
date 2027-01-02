@@ -1377,7 +1377,7 @@ test_usenet_folder_removed(Fixture *fx, gconstpointer data)
 }
 
 /* A film's file hardlinked: a large file beside it that the import did not
- * take, which would keep an album's folder (test-music-import,
+ * take, which would keep an album's folder (test-music-leftovers,
  * /music/review293/hardlink-iso), goes with the film's. */
 static void
 test_usenet_folder_large_file(Fixture *fx, gconstpointer data)
@@ -1387,6 +1387,26 @@ test_usenet_folder_large_file(Fixture *fx, gconstpointer data)
 
 	write_media(iso, "not media", 1024, 4);
 	g_assert_cmpint(truncate(iso, (off_t)600 * 1024 * 1024), ==, 0);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted, with the 8 files and folders the client left in it");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
+/* A file without an extension beside a film's hardlinked file, which would keep
+ * an album's folder (/music/review293c/hardlink-bare), goes with the film's. */
+static void
+test_usenet_folder_bare_file(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *bare = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "b1946ac92492d2347c6235b4d2611184",
+		NULL);
+	UsenetJob job;
+
+	(void)data;
+	write_media(bare, "not media", 1024, 4);
+	g_assert_cmpint(truncate(bare, (off_t)1024 * 1024), ==, 0);
 	usenet_imported(fx, FALSE, &job);
 	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
 	assert_folder(fx, job.id, "done", "was deleted, with the 8 files and folders the client left in it");
@@ -1419,7 +1439,7 @@ test_usenet_folder_other_name(Fixture *fx, gconstpointer data)
 
 /* A film's file, hardlinked or moved (@data): a small archive beside it, which
  * would keep an album's folder (/music/review293b/hardlink-small-zip and
- * move-small-zip), goes with the film's. */
+ * move-small-zip, test-music-leftovers), goes with the film's. */
 static void
 test_usenet_folder_archive(Fixture *fx, gconstpointer data)
 {
@@ -9902,6 +9922,7 @@ main(int argc, char **argv)
 	ADD("/import/torrent-seed", test_torrent_seed);
 	ADD("/import/usenet-folder/removed", test_usenet_folder_removed);
 	ADD("/import/usenet-folder/removed-large-file", test_usenet_folder_large_file);
+	ADD("/import/usenet-folder/removed-bare-file", test_usenet_folder_bare_file);
 	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-hardlink", Fixture, AXIS_IMPORT_TAKE_HARDLINK,
 		test_usenet_folder_archive);
 	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-move", Fixture, AXIS_IMPORT_TAKE_MOVE,
