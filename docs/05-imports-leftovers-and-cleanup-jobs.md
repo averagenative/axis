@@ -84,11 +84,27 @@ whole folder where it is when one of these is true:
 
 - It holds a song that the import did not file, of any size. A song in a
   format that Axis doesn't import, such as `.dsf`, counts too. Axis tells a
-  song by the extension of its name.
+  song by the extension of its name. A download that fills in only the missing
+  songs of an album keeps its folder for this reason: the songs that the album
+  already had are still in it.
+- It holds an archive that the import did not take, of any size, because songs
+  can be packed in it. Axis tells an archive by the extension of its name:
+  `.rar` and its numbered parts (`.r00`, `.s00` and so on), `.zip` and its parts
+  (`.z01`), `.7z`, parts that are only numbered (`.001`), `.tar`, compressed
+  files such as `.gz`, `.tgz`, `.bz2`, `.xz` and `.zst`, and older kinds such as
+  `.ace`, `.arj`, `.cab` and `.lzh`. Files with the extensions `.par2`, `.sfv`,
+  `.nfo` and `.nzb` are not archives and don't keep the folder.
 - It holds any other file larger than 20 MiB that the import did not take,
   such as a disc image, a video or a large scan.
 - A song that the import filed is no longer in the library where the import
-  put it.
+  put it, or was written again there since, as **Fix tags** does.
+- Axis can't tell that the folder belongs to this download and to no other. For
+  a Usenet download, the folder must have the download's name. A number that
+  SABnzbd adds at the end, and differences in punctuation or capital letters,
+  don't matter. For every download, the folder stays when another download that
+  Axis knows has, or may still have, its files in it. It also stays when Axis
+  imported only the one file that the client reported, and not the folder around
+  it.
 
 While the library's disk can't be looked at, the folder waits, and Axis tries
 again every hour. The import's page says why a folder stays or waits. To delete
@@ -104,7 +120,7 @@ in them that the import did not file:
   is deleted.
 
 For a movie, an episode or a book that was hardlinked or copied, a large file
-that the import did not take doesn't keep the folder.
+or an archive that the import did not take doesn't keep the folder.
 
 ### One disk for downloads and library
 

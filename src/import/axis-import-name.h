@@ -325,6 +325,17 @@ axis_import_song_extension(
 	gsize        length
 );
 
+/* Whether @name (bytes) has the extension of an archive or of a part of one:
+ * those the import calls an archive (%AXIS_IMPORT_FILE_ARCHIVE) and more, a
+ * name that begins with a dot too.  Not .par2, .sfv, .nfo or .nzb.  It tells
+ * that an album's download still holds one (axis-import-folder.c), and nothing
+ * of what is imported. */
+gboolean
+axis_import_archive_extension(
+	const gchar *name,
+	gsize        length
+);
+
 /**
  * axis_import_program_kind:
  * @name: a file's name (bytes), without its folder

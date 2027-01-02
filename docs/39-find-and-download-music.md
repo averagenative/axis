@@ -531,8 +531,9 @@ cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
    that you leave seeding. What is left of a Usenet download, or of a torrent
    whose files Axis moved, such as the cover, the cue sheet and the rip log, is
    deleted with the download's folder, and not kept in the recycle folder.
-   Axis leaves that folder as it is when it holds a song that wasn't filed, or
-   another file larger than 20 MiB. A download from Soulseek, and a torrent
+   Axis leaves that folder as it is when it holds a song that wasn't filed, an
+   archive, or another file larger than 20 MiB, and when it can't tell that the
+   folder is this download's alone. A download from Soulseek, and a torrent
    that was hardlinked or copied and that its client then removes, go whole,
    with any song that wasn't filed. See
    [What is left of an album's download](05-imports-leftovers-and-cleanup-jobs.md#what-is-left-of-an-albums-download).

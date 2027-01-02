@@ -973,6 +973,34 @@ static const gchar *const archive_extensions[] = {
 	".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zipx", ".lzh", ".arj", NULL
 };
 
+/* More kinds of archive, which only keep an album's download
+ * (axis_import_archive_extension()); what an import calls an archive, and says
+ * of one, stays the list above. */
+static const gchar *const other_archive_extensions[] = {
+	".ace", ".alz", ".arc", ".br", ".cab", ".cpio", ".egg", ".lha", ".lz", ".lz4", ".lzma", ".lzo", ".rar5", ".sit",
+	".sitx", ".taz", ".tb2", ".tbz", ".tbz2", ".tlz", ".txz", ".tz", ".tz2", ".tzst", ".z", ".zoo", ".zst", NULL
+};
+
+gboolean
+axis_import_archive_extension(
+	const gchar *name,
+	gsize        length
+){
+	g_autofree gchar *ext = NULL;
+
+	if (name == NULL)
+		return FALSE;
+	ext = axis_import_extension(name, length);
+	if (ext == NULL)
+		return FALSE;
+	if (in_list(ext, archive_extensions) || in_list(ext, other_archive_extensions))
+		return TRUE;
+	/* The numbered parts: .001, .r00 to .r99 and then .s00 to .z99 (of RAR),
+	 * .z01 (of ZIP), .a00 (of ARJ) and .c00 (of ACE). */
+	return strlen(ext) == 4 && g_ascii_isdigit(ext[2]) && g_ascii_isdigit(ext[3]) && (g_ascii_isdigit(ext[1]) ||
+		(ext[1] >= 'r' && ext[1] <= 'z') || ext[1] == 'a' || ext[1] == 'c');
+}
+
 /*
  * The extensions of a program, a script or a shortcut: a file that runs, or
  * makes something run, when a person opens it (block-fake-releases).  No

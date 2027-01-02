@@ -1395,6 +1395,47 @@ test_usenet_folder_large_file(Fixture *fx, gconstpointer data)
 	usenet_job_clear(&job);
 }
 
+/* A film's folder that is not named as the download, and in which another
+ * download of Axis's was recorded once, goes as before: an album's would stay
+ * (/music/review293b/folder/ and hardlink-other). */
+static void
+test_usenet_folder_other_name(Fixture *fx, gconstpointer data)
+{
+	UsenetJob job;
+
+	usenet_imported(fx, TRUE, &job);
+	g_free(q(fx, "UPDATE download SET release_name = 'Made.Up.Name' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		job.download));
+	g_free(q(fx, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name, module,"
+		" state, volume_id, rel_path, finished_at, folder_removal) VALUES (%" G_GINT64_FORMAT ", 'SABnzbd', 'other-ref',"
+		" 'usenet', 'file', 'Made.Up.Other', 'movies', 'removed', %" G_GINT64_FORMAT ", 'downloads/axis/" LANTERN_RELEASE
+		"/other', now(), 'left') RETURNING id", fx->client_id, fx->volume_id));
+	cleanup(fx);
+	assert_folder(fx, job.id, "done", "was deleted");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
+/* A film's file, hardlinked or moved (@data): a small archive beside it, which
+ * would keep an album's folder (/music/review293b/hardlink-small-zip and
+ * move-small-zip), goes with the film's. */
+static void
+test_usenet_folder_archive(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *rar = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "Bonus disc.part01.rar", NULL);
+	UsenetJob job;
+
+	set(fx, AXIS_IMPORT_SETTING_TAKE, data);
+	write_media(rar, "not media", 1024, 4);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, data, "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
 /* Spec (import): never while storage is read-only or the volume is offline:
  * the folder waits, the page says why, and the hourly cleanup deletes it once
  * it can.  And it waits for the client's removal first. */
@@ -9861,6 +9902,11 @@ main(int argc, char **argv)
 	ADD("/import/torrent-seed", test_torrent_seed);
 	ADD("/import/usenet-folder/removed", test_usenet_folder_removed);
 	ADD("/import/usenet-folder/removed-large-file", test_usenet_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-hardlink", Fixture, AXIS_IMPORT_TAKE_HARDLINK,
+		test_usenet_folder_archive);
+	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-move", Fixture, AXIS_IMPORT_TAKE_MOVE,
+		test_usenet_folder_archive);
+	ADD("/import/usenet-folder/removed-other-name", test_usenet_folder_other_name);
 	ADD("/import/usenet-folder/waits", test_usenet_folder_waits);
 	ADD("/import/usenet-folder/rules", test_usenet_folder_rules);
 	ADD("/import/usenet-folder/revisited", test_usenet_folder_revisited);
