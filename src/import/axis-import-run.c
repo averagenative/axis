@@ -2284,7 +2284,8 @@ record_named(
 	 * import is recorded, only if the folder that names the copy is on
 	 * the disk, and the folders that hold it (one this run made among
 	 * them); else it is kept, saying why.  The same of an album's song that
-	 * is copied, whose download's folder goes by what the library has. */
+	 * is copied, whose download's folder goes by what the library has; filed
+	 * again by a later run and flushed well, it is not kept any more. */
 	if (synced && copy_proven(run, row_mode) &&
 	    (run->folders_unsynced || !ancestors_flushed(run, dest_dir))) {
 		synced = FALSE;
@@ -2300,7 +2301,8 @@ record_named(
 	if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET step = 'published', dest_inode = $2::bigint,"
 	        " temp_inode = $2::bigint, source_state = CASE mode WHEN 'move' THEN 'moved' WHEN 'move_copy' THEN"
 	        " CASE WHEN $3::boolean THEN 'pending' ELSE 'kept' END ELSE"
-	        " CASE WHEN $5::boolean AND NOT $3::boolean THEN 'kept' ELSE source_state END END,"
+	        " CASE WHEN $5::boolean AND NOT $3::boolean THEN 'kept'"
+	        " WHEN $5::boolean AND source_state = 'kept' THEN NULL ELSE source_state END END,"
 	        " note = CASE WHEN $5::boolean AND NOT $3::boolean THEN $4 ELSE note END"
 	        " WHERE id = $1::bigint", 5, more, NULL, error))
 		return FALSE;

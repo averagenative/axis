@@ -3511,14 +3511,17 @@ test_review_leftovers(Fixture *fx, gconstpointer data)
  *    says only then where it keeps Axis's category, so that the import took
  *    the file alone: the folder stays, for the import saw nothing of it;
  *  - "loose/nothing": straight in the category's folder: the file goes;
- *  - "loose/gone": the same, and the library's song is gone: it stays.
+ *  - "loose/gone": the same, and the library's song is gone: it stays;
+ *  - "loose/unflushed": written with its tags, and the library's folder cannot
+ *    be flushed: it stays, and the page says why.
  */
 static void
 test_review_one_file(Fixture *fx, gconstpointer data)
 {
 	g_auto(GStrv) how = g_strsplit(data, "/", 2);
 	gboolean folder = strcmp(how[0], "folder") == 0;
-	gboolean gone = strcmp(how[1], "gone") == 0;
+	gboolean unflushed = strcmp(how[1], "unflushed") == 0;
+	gboolean gone = strcmp(how[1], "gone") == 0 || unflushed;
 	const gchar *release = folder ? FLAC "/01 - Copperfen Nights.flac" : "01 - Copperfen Nights.flac";
 	g_autofree gchar *dir = download_dir(fx, folder ? FLAC : "");
 	g_autofree gchar *song = download_dir(fx, release);
@@ -3543,8 +3546,15 @@ test_review_one_file(Fixture *fx, gconstpointer data)
 	if (folder)
 		leave_beside(dir);
 	id = import_of(fx, download(fx, album, release));
-	review_meanwhile(fx, how[1]);
+	if (unflushed) {
+		tags_on(fx, TRUE);
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not be flushed*");
+		axis_volume_write_test_fail_publish_sync(TRUE);
+	} else {
+		review_meanwhile(fx, how[1]);
+	}
 	said = run(fx, id);
+	axis_volume_write_test_fail_publish_sync(FALSE);
 	g_assert_true(axis_import_run_cleanup(fx->import, 0, NULL, NULL));
 	axis_import_set_hook(fx->import, NULL, NULL);
 	assert_starts(said, "imported");
@@ -3555,6 +3565,8 @@ test_review_one_file(Fixture *fx, gconstpointer data)
 	g_test_message("%s: %s", (const gchar *)data, what);
 	assert_starts(what, folder ? "left: Its folder was left" : gone ? "left: Its file was left" : "done: ");
 	g_assert_cmpint(g_file_test(song, G_FILE_TEST_EXISTS), ==, folder || gone);
+	if (unflushed)
+		assert_contains(what, "could not confirm that the song's copy in the library was written safely to the disk");
 	if (folder) {
 		g_autofree gchar *cover = g_build_filename(dir, "cover.jpg", NULL);
 
@@ -4348,14 +4360,103 @@ test_review_d(Fixture *fx, gconstpointer data)
 	}
 	g_assert_true(g_file_test(extra, G_FILE_TEST_IS_REGULAR));
 	assert_starts(what, "left: ");
-	if (strcmp(w, "unflushed") == 0)
-		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE source_state = 'kept'"), ==, 12);
-	else if (strcmp(w, "recovered") == 0)
-		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE source_state = 'kept'"), ==, 1);
-	else if (strcmp(w, "double") == 0)
+	if (strcmp(w, "unflushed") == 0 || strcmp(w, "recovered") == 0) {
+		/* (The library has every song: the page does not say that it lacks one.) */
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE source_state = 'kept'"), ==,
+			strcmp(w, "unflushed") == 0 ? 12 : 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE library_file_id IS NOT NULL"), ==, 12);
+		assert_contains(what, "it holds a song (01 - Copperfen Nights.flac");
+		assert_contains(what, "whose copy in the library Axis could not confirm was written safely to the disk");
+	}
+	if (strcmp(w, "double") == 0)
 		assert_contains(what, "it holds a file the import did not take (._Bonus disc.rar");
 	else if (strcmp(w, "double-edge") == 0)
 		assert_contains(what, "it holds a file the import did not take (._rip.log");
+}
+
+static guint review_e_published;
+
+/* The library's folder cannot be flushed from the second song on, and the run
+ * dies once that song has its name, before the library knows of it. */
+static AxisImportHookVerdict
+review_e_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	(void)import_id;
+	(void)file_id;
+	(void)data;
+	if (g_strcmp0(step, "published") != 0)
+		return AXIS_IMPORT_HOOK_GO;
+	axis_volume_write_test_fail_publish_sync(TRUE);
+	return ++review_e_published == 2 ? AXIS_IMPORT_HOOK_CRASH : AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * The second song is kept (its copy's folder could not be flushed), and its run
+ * dies.  @data, what the next run finds:
+ *
+ *  - "refiled": the song's library file is gone, so it is filed again, and
+ *    flushed well: it is not kept any more, and the folder goes;
+ *  - "refiled-unflushed": the same, and the flush fails again: it stays kept;
+ *  - "resumed": its library file is there, and is not written again: it stays
+ *    kept, though every flush goes well.
+ */
+static void
+test_review_e(Fixture *fx, gconstpointer data)
+{
+	const gchar *w = data;
+	gboolean good = strcmp(w, "refiled") == 0;
+	g_autofree gchar *dir = download_dir(fx, FLAC);
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *what = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisImportReport report;
+	gint64 album;
+	gint64 id;
+	gint64 row;
+
+	if (!tools(fx))
+		return;
+	import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
+	tags_on(fx, TRUE);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	album = copperfen(fx);
+	make_tracks(fx, dir, tagged, 1, 12);
+	leave_beside(dir);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not be flushed*");
+	id = import_of(fx, download(fx, album, FLAC));
+	review_e_published = 0;
+	axis_import_set_hook(fx->import, review_e_hook, fx);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(fx->import, id, NULL, &report, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	axis_volume_write_test_fail_publish_sync(strcmp(w, "refiled-unflushed") == 0);
+	axis_test_db_exec(fx->t->db, "UPDATE import SET retry_after = NULL");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE source_state = 'kept'"), ==, 1);
+	row = query_int(fx, "SELECT id FROM import_file WHERE source_state = 'kept' AND library_file_id IS NULL");
+	second = q(fx, "SELECT dest_name FROM import_file WHERE id = %" G_GINT64_FORMAT, row);
+	if (strcmp(w, "resumed") != 0) {
+		g_autofree gchar *file = g_build_filename(fx->music_dir, ALBUM_DIR, second, NULL);
+
+		g_assert_cmpint(g_unlink(file), ==, 0);
+	}
+	said = run(fx, id);
+	axis_volume_write_test_fail_publish_sync(FALSE);
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, NULL, NULL));
+	what = q(fx, "SELECT coalesce(folder_removal, '-') || ': ' || coalesce(folder_removal_text, '-') || ' row: ' ||"
+		" (SELECT coalesce(source_state, '-') FROM import_file WHERE id = %" G_GINT64_FORMAT ") FROM import", row);
+	g_test_message("%s: %s", w, what);
+	assert_starts(said, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE library_file_id IS NOT NULL"), ==, 12);
+	assert_contains(what, good ? " row: -" : " row: kept");
+	assert_starts(what, good ? "done: " : "left: ");
+	g_assert_cmpint(g_file_test(dir, G_FILE_TEST_EXISTS), ==, !good);
+	if (!good)
+		assert_contains(what, "could not confirm was written safely to the disk");
 }
 
 /* An MP3 album as a store sells it: CBR at 160 kbit/s (which the profile
@@ -9025,6 +9126,9 @@ add_replace_cases(void)
 static void
 add_leftover_cases(void)
 {
+	AXIS_TEST_ADD_DB_CASE("/music/review293e/refiled", Fixture, "refiled", test_review_e);
+	AXIS_TEST_ADD_DB_CASE("/music/review293e/refiled-unflushed", Fixture, "refiled-unflushed", test_review_e);
+	AXIS_TEST_ADD_DB_CASE("/music/review293e/resumed", Fixture, "resumed", test_review_e);
 	AXIS_TEST_ADD_DB_CASE("/music/review293d/hardlink-tags-control", Fixture, "hardlink/tags/control", test_review_d);
 	AXIS_TEST_ADD_DB_CASE("/music/review293d/hardlink-tags-emptied", Fixture, "hardlink/tags/emptied", test_review_d);
 	AXIS_TEST_ADD_DB_CASE("/music/review293d/hardlink-tags-cut", Fixture, "hardlink/tags/cut", test_review_d);
@@ -9067,6 +9171,7 @@ add_leftover_cases(void)
 	AXIS_TEST_ADD_DB_CASE("/music/review293/one-file-folder-category", Fixture, "folder/category", test_review_one_file);
 	AXIS_TEST_ADD_DB_CASE("/music/review293/one-file-loose-nothing", Fixture, "loose/nothing", test_review_one_file);
 	AXIS_TEST_ADD_DB_CASE("/music/review293/one-file-loose-gone", Fixture, "loose/gone", test_review_one_file);
+	AXIS_TEST_ADD_DB_CASE("/music/review293/one-file-loose-unflushed", Fixture, "loose/unflushed", test_review_one_file);
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/hardlink-volumes", Fixture, "hardlink/volumes", test_review_b);
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/move-volumes", Fixture, "move/volumes", test_review_b);
 	AXIS_TEST_ADD_DB_CASE("/music/review293b/hardlink-rewritten", Fixture, "hardlink/rewritten", test_review_b);
