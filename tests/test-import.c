@@ -6985,6 +6985,11 @@ test_files_gone_during_and_after(Fixture *fx, gconstpointer data)
 	assert_removal(fx, job.id, "kept", NULL);
 	g_assert_cmpuint((guint)stat_of(job.placed).st_nlink, ==, 1);
 	g_assert_true(axis_test_download_fake_has(fx->fake, TOR_REF));
+	/* (What is said of a song that was copied is said of no film.) */
+	exec(fx, "UPDATE import_file SET inode = inode + 1 WHERE role = 'film'");
+	exec(fx, "UPDATE import SET folder_removal = NULL, folder_removal_text = NULL WHERE folder_removal = 'gone'");
+	cleanup(fx);
+	assert_folder(fx, job.id, "gone", "The library's files are separate names of them and are in place");
 	torrent_job_clear(&job);
 }
 

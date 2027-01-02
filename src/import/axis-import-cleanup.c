@@ -1417,11 +1417,11 @@ seeding_gone(
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, "SELECT i.id, i.source_volume_id, i.source_path, r.volume_id, r.rel_path,"
-	        " f.dest_dir, f.dest_name, f.dest_inode, f.size, f.inode"
+	        " f.dest_dir, f.dest_name, f.dest_inode, f.size, f.inode, f.role = 'track'"
 	        " FROM import i JOIN download d ON d.id = i.download_id LEFT JOIN library_root r ON r.id = i.root_id"
-	        " LEFT JOIN LATERAL (SELECT dest_dir, dest_name, dest_inode, inode,"
+	        " LEFT JOIN LATERAL (SELECT role, dest_dir, dest_name, dest_inode, inode,"
 	        /* (A song written with Axis's tags has a size of its own.) */
-	        "  coalesce(dest_size, size) AS size FROM import_file"
+	        "  CASE WHEN role = 'track' THEN coalesce(dest_size, size) ELSE size END AS size FROM import_file"
 	        "  WHERE import_id = i.id AND role IN ('film', 'episode', 'book', 'track') AND step = 'published'"
 	        "  ORDER BY position LIMIT 1)"
 	        "  f ON true"
@@ -1467,8 +1467,9 @@ seeding_gone(
 			axis_db_result_get_int64(rows, i, 7, &dest_inode);
 			axis_db_result_get_int64(rows, i, 8, &size);
 			axis_db_result_get_int64(rows, i, 9, &inode);
-			/* Copied, or written with tags: no second name of the torrent's. */
-			own_file = root_volume != volume || dest_inode != inode;
+			/* A song copied, or written with tags: no second name of the torrent's. */
+			own_file = g_strcmp0(axis_db_result_get_text(rows, i, 10), "t") == 0 &&
+				(root_volume != volume || dest_inode != inode);
 			in_place = library_has(self, root_volume, axis_db_result_get_text(rows, i, 4),
 				axis_db_result_get_text(rows, i, 5), axis_db_result_get_text(rows, i, 6), dest_inode, size);
 		}
