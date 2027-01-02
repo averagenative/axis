@@ -83,8 +83,8 @@ static const AxisApiSchema request_kinds_answer_schema = {
 		"cover at the provider's own image host (conventions: Posters), fetched without the token; null for none." }, \
 	{ "state", AXIS_API_TYPE_WORD, 0, title_state_words, TRUE, NULL, 0, "Where it stands: absent (Axis does not " \
 		"have it), closed (an administrator closed it to requests), declined or requested (a request of the portal " \
-		"for it was declined, or waits for an administrator), wanted (Axis has it and looks for it), downloading, " \
-		"partly_available or available." }, \
+		"for it was declined, or waits for an administrator), wanted (Axis has it, without a file, and looks for it " \
+		"unless a person stopped that on its page), downloading, partly_available or available." }, \
 	{ "authors", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE | AXIS_API_UNTRUSTED, NULL, FALSE, NULL, 0, "A book's " \
 		"authors, as one text; null for another kind." }, \
 	{ "artist", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE | AXIS_API_UNTRUSTED, NULL, FALSE, NULL, 0, "An album's " \
@@ -101,11 +101,13 @@ static const AxisApiSchema found_title_schema = {
 };
 
 static const AxisApiMember title_search_answer_members[] = {
-	{ "titles", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, &found_title_schema, AXIS_API_TYPE_OBJECT, "At most 20, in " 		"the provider's order. Titles marked as adult, or whose mark is not known, are left out." },
+	{ "titles", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, &found_title_schema, AXIS_API_TYPE_OBJECT, "At most 20, in "
+		"the provider's order. Titles marked as adult, or whose mark is not known, are left out." },
 	{ "page", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "The page." },
 	{ "more", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "There is another page." },
 	{ "stale", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "The provider did not answer in time, or was not "
-		"asked: the titles are what Axis found before, and may be none." },
+		"asked: the titles are what Axis found before, and may be none. That is no error: call again a few seconds "
+		"later." },
 	{ NULL }
 };
 
@@ -245,7 +247,8 @@ static const AxisApiErrorUse search_titles_errors[] = {
 	{ 409, "needs-provider-key", "No details provider that serves the kind can answer: its key is not set (Settings, "
 		"Metadata)." },
 	{ 429, "books-limit", "The token's maker has used their share of look-ups of books: wait says for how long." },
-	{ 503, "busy", "The details provider did not answer, and Axis holds nothing it found before." },
+	{ 429, "token-limit", "The token, or all tokens together, made as many title searches that ask the provider as "
+		"fit in a minute (30 and 60), or the token its calls; the message says which, and wait for how long." },
 	{ 0, NULL, NULL }
 };
 
@@ -414,7 +417,9 @@ static const AxisApiErrorUse add_title_errors[] = {
 		"each with its stored number, for a movie or a series its TMDb number, its name, year, a short overview, " \
 		"a poster address at the provider's image host and where it stands in the library. A search asked in the " \
 		"last minutes is answered from what Axis keeps, and a provider that does not answer in time leaves what " \
-		"Axis found before, marked stale. A search of books is held to the share of look-ups of the token's maker. " \
+		"Axis found before, marked stale. A search that asks the provider counts in a budget of a minute, 30 for a " \
+		"token and 60 for all tokens together. A search of books is held to the share of look-ups of the token's " \
+		"maker as well. An album is asked of MusicBrainz after everything else that Axis asks it. " \
 		"Titles marked as adult, or whose mark is not known, are never in an answer.", \
 		"reads; asks the details provider", search_titles_params, 200, &title_search_answer_schema, \
 		search_titles_errors, \

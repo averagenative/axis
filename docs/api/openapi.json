@@ -3989,7 +3989,7 @@
                   },
                   "for" : {
                     "type" : "string",
-                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history (\"alice via API (lattice) for @sam:matrix.example.com\"), and written nowhere else. It is not an account of Axis's.",
+                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, without control characters or characters that change the direction of text. It is added to the actor (\"alice via API (lattice) for @sam:matrix.example.com\") in the title's history and in who added it, as its page shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's.",
                     "minLength" : 1,
                     "maxLength" : 100
                   }
@@ -4186,7 +4186,7 @@
                   },
                   "for" : {
                     "type" : "string",
-                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history (\"alice via API (lattice) for @sam:matrix.example.com\"), and written nowhere else. It is not an account of Axis's.",
+                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, without control characters or characters that change the direction of text. It is added to the actor (\"alice via API (lattice) for @sam:matrix.example.com\") in the title's history and in who added it, as its page shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's.",
                     "minLength" : 1,
                     "maxLength" : 100
                   }
@@ -4496,7 +4496,7 @@
       "get" : {
         "operationId" : "search_titles",
         "summary" : "Search for titles of one kind by name, with where each stands in the library.",
-        "description" : "Asks the details provider of the kind, as Axis's own search does, and answers with at most 20 titles: each with its stored number, for a movie or a series its TMDb number, its name, year, a short overview, a poster address at the provider's image host and where it stands in the library. A search asked in the last minutes is answered from what Axis keeps, and a provider that does not answer in time leaves what Axis found before, marked stale. A search of books is held to the share of look-ups of the token's maker. Titles marked as adult, or whose mark is not known, are never in an answer.",
+        "description" : "Asks the details provider of the kind, as Axis's own search does, and answers with at most 20 titles: each with its stored number, for a movie or a series its TMDb number, its name, year, a short overview, a poster address at the provider's image host and where it stands in the library. A search asked in the last minutes is answered from what Axis keeps, and a provider that does not answer in time leaves what Axis found before, marked stale. A search that asks the provider counts in a budget of a minute, 30 for a token and 60 for all tokens together. A search of books is held to the share of look-ups of the token's maker as well. An album is asked of MusicBrainz after everything else that Axis asks it. Titles marked as adult, or whose mark is not known, are never in an answer.",
         "tags" : [
           "Titles"
         ],
@@ -4656,7 +4656,7 @@
             }
           },
           "429" : {
-            "description" : "`books-limit`: The token's maker has used their share of look-ups of books: wait says for how long. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "description" : "`books-limit`: The token's maker has used their share of look-ups of books: wait says for how long. `throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent. `token-limit`: The token, or all tokens together, made as many title searches that ask the provider as fit in a minute (30 and 60), or the token its calls; the message says which, and wait for how long.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4676,7 +4676,7 @@
             }
           },
           "503" : {
-            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full. `busy`: The details provider did not answer, and Axis holds nothing it found before.",
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -4692,7 +4692,7 @@
       "get" : {
         "operationId" : "get_title",
         "summary" : "Read one stored title, with a series' seasons.",
-        "description" : "The title that search_titles gave, as it gives it, and for a series its seasons, each with its number, its episodes and where it stands, and the latest season but the specials. A series whose seasons the store does not hold yet is read from its provider first. Use latest_season to ask add_series for the latest season alone.",
+        "description" : "The title that search_titles gave, as it gives it, and for a series its seasons, each with its number, its episodes and where it stands, and the latest season but the specials. A series whose record Axis does not hold yet, or holds from too long ago, is read from its provider first, as on its page; stale says that the provider did not answer. Use latest_season to ask add_series for the latest season alone.",
         "tags" : [
           "Titles"
         ],
@@ -4756,7 +4756,8 @@
                       }
                     ],
                     "latest_season" : 2
-                  }
+                  },
+                  "stale" : false
                 }
               }
             }
@@ -4893,7 +4894,7 @@
                   },
                   "for" : {
                     "type" : "string",
-                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history (\"alice via API (lattice) for @sam:matrix.example.com\"), and written nowhere else. It is not an account of Axis's.",
+                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, without control characters or characters that change the direction of text. It is added to the actor (\"alice via API (lattice) for @sam:matrix.example.com\") in the title's history and in who added it, as its page shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's.",
                     "minLength" : 1,
                     "maxLength" : 100
                   }
@@ -5079,7 +5080,7 @@
                   },
                   "for" : {
                     "type" : "string",
-                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history (\"alice via API (lattice) for @sam:matrix.example.com\"), and written nowhere else. It is not an account of Axis's.",
+                    "description" : "(Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, without control characters or characters that change the direction of text. It is added to the actor (\"alice via API (lattice) for @sam:matrix.example.com\") in the title's history and in who added it, as its page shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's.",
                     "minLength" : 1,
                     "maxLength" : 100
                   }
@@ -6074,7 +6075,7 @@
           "state" : {
             "type" : "string",
             "x-axis-list" : "open",
-            "description" : "Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it and looks for it), downloading, partly_available or available."
+            "description" : "Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it, without a file, and looks for it unless a person stopped that on its page), downloading, partly_available or available."
           },
           "authors" : {
             "type" : [
@@ -6492,7 +6493,7 @@
           "state" : {
             "type" : "string",
             "x-axis-list" : "open",
-            "description" : "Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it and looks for it), downloading, partly_available or available."
+            "description" : "Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it, without a file, and looks for it unless a person stopped that on its page), downloading, partly_available or available."
           },
           "authors" : {
             "type" : [
@@ -6538,11 +6539,16 @@
         "description" : "One title.",
         "additionalProperties" : false,
         "required" : [
-          "title"
+          "title",
+          "stale"
         ],
         "properties" : {
           "title" : {
             "$ref" : "#/components/schemas/TitleRead"
+          },
+          "stale" : {
+            "type" : "boolean",
+            "description" : "A series whose record is missing or old, and whose provider did not answer in time: its seasons and latest_season are what Axis read before, and may lack a new one. False for another kind."
           }
         }
       },
@@ -6574,7 +6580,7 @@
           },
           "stale" : {
             "type" : "boolean",
-            "description" : "The provider did not answer in time, or was not asked: the titles are what Axis found before, and may be none."
+            "description" : "The provider did not answer in time, or was not asked: the titles are what Axis found before, and may be none. That is no error: call again a few seconds later."
           }
         }
       },

@@ -238,8 +238,8 @@ A title that you closed to requests is refused with 409 `closed`.
 
 ### Limit what a token can add
 
-Each token can add 100 titles and start 400 searches in any 24 hours. A movie
-starts one search, and a series one for each season. To change the limits,
+Each token can add 100 titles and start 400 searches in any 24 hours. A movie, a
+book or an album starts one search, and a series one for each season. To change the limits,
 open **System**, then **Settings**, and go to **API settings**:
 
 - **Titles one API token may add in 24 hours**
@@ -289,7 +289,8 @@ of the scope **Read and add titles**:
    `wanted`, `downloading`, `partly_available`, `available`, or `closed`,
    `requested` and `declined` for what people asked on the portal. A book has
    its `authors` and an album its `artist`. At most 20 come a page; `more` says
-   there is a second page.
+   there is a second page. A title is `wanted` also when somebody stopped
+   looking for it on its page in Axis.
 
 3. For a series, read its seasons:
 
@@ -299,7 +300,8 @@ of the scope **Read and add titles**:
 
    The answer lists each season with its episodes and state, and
    `latest_season`. To ask for the latest season alone, send that number to
-   `add_series`.
+   `add_series`. If `stale` is true, the details provider didn't answer, and a
+   new season may be missing: read the title again later.
 
 4. Add the one chosen: `add_movie` and `add_series` with the `tmdb_id`, as in
    [Hand Axis what a request service approved](#hand-axis-what-a-request-service-approved),
@@ -310,9 +312,13 @@ of the scope **Read and add titles**:
      -d '{"title_id": 9003, "for": "@sam:matrix.example.com"}' http://axis.example.com:7802/api/v1/books
    ```
 
-   `for` is optional: who the app asks for. Axis writes it into the title's
-   history beside the token, as "alice via API (lattice) for
-   @sam:matrix.example.com", and nowhere else. It is at most 100 characters.
+   `for` is optional: who the app asks for, in at most 100 characters. Axis
+   writes it beside the token, as "alice via API (lattice) for
+   @sam:matrix.example.com", wherever it says who added the title: in the
+   title's history and on its page, for an album also in the log, and in what
+   your plugins get about the title. So think before you send a person's real
+   account name. Axis can't check it: it shows what the app said. A long one can
+   be cut after 88 characters, or sooner when it isn't plain ASCII.
 
 Before a book or an album can be added, set where it goes. Open **Media**,
 then **Requests**, and in the **Defaults** card choose a library folder and a
@@ -329,7 +335,13 @@ Things to know:
 - An album is searched for in what Axis has stored and on MusicBrainz, which
   answers one request a second. When MusicBrainz has not answered yet, the
   answer has `stale` true and what Axis has stored: call again a few seconds
-  later for the rest. Albums have one page.
+  later for the rest. Albums have one page. Axis's own Music work goes first at
+  MusicBrainz. While Axis recognizes a large collection, a search can stay
+  `stale` for as long as that takes.
+- A token can make 30 searches a minute that ask a details provider, and all
+  tokens together 60. Beyond that, the call is refused with 429 `token-limit`
+  and a `wait`. Don't search on every key press: wait until the person stops
+  typing.
 - A search of books counts against the share of book look-ups of the
   administrator who made the token, as a person's search does. Beyond it, the
   call is refused with 429 `books-limit` and a `wait`.
@@ -399,7 +411,9 @@ password does not end a token.
 | 409 `not-a-book` or `not-an-album` | The `title_id` is of another kind | Use the `title_id` that `search_titles` gave for that kind |
 | 409 `module-off` from `search_titles`, `get_title`, `add_book` or `add_album` | The kind's module, or **Requests** for an add, is switched off | Switch it on under **System**, **Settings** |
 | 429 `books-limit` from `search_titles` | The share of book look-ups of the token's maker is used up | Wait `wait` seconds |
-| `stale` true and few albums from `search_titles` | MusicBrainz has not answered yet | Call again a few seconds later |
+| 429 `token-limit` from `search_titles` | The token made 30 searches in a minute, or all tokens together 60 | Wait `wait` seconds, and search less often |
+| `stale` true and few albums from `search_titles` | MusicBrainz has not answered yet, or Axis's own Music work keeps it busy | Call again a few seconds later |
+| `stale` true and no titles from `search_titles` | The details provider didn't answer, and Axis has nothing saved for that search | Call again a few seconds later |
 | 503 `busy` from `add_movie` or `add_series` | The details provider didn't answer, or TheTVDB for a series that follows its numbering, or Axis is busy | Call again after `wait` seconds |
 
 ## Verified

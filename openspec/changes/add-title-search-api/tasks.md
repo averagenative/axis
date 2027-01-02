@@ -18,6 +18,12 @@
 - [x] 2.7 Tests: `tests/test-api-search.c`; the tables of adding operations in `tests/test-api-unit.c` and `tests/test-api-titles.c`.
 - [x] 2.8 Tests of the Defaults card's row for albums (`tests/test-web-requests.c`).
 
+- [x] 2.9 The budget of title searches of a minute, which add-automation-api planned (its task 2.7): 30 for a token and 60 in all, in memory (`api/axis-api-limits.c`), taken by the gate and given back for a search that asked no provider; an album's ask of MusicBrainz after every other (`axis_meta_music_ask_last()`), and at most two calls waiting for it at once.
+- [x] 2.10 `for` cut so that who added a title is at most 200 bytes, and refused with a character that changes the direction of text.
+- [x] 2.11 get_title reads a series' record again by the rule of staleness of its page, says `stale`, and looks at the adult mark after the read.
+- [x] 2.12 Two look-alike books added at the same moment: the second is refused. A repeat at the token's limit is answered with `added` false. An import folder of Music is no folder for albums.
+- [x] 2.13 Tests of 2.9 to 2.12 (`tests/test-api-search.c`, `tests/test-api-unit.c`, `tests/test-meta-unit.c`, `tests/test-web-requests.c`).
+
 ## 3. The guides
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: offer a window to ask for titles; the errors; the Verified note.

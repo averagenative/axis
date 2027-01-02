@@ -14,7 +14,7 @@ Read one stored title, with a series' seasons.
 | Destructive | no |
 | Success | 200 |
 
-The title that search_titles gave, as it gives it, and for a series its seasons, each with its number, its episodes and where it stands, and the latest season but the specials. A series whose seasons the store does not hold yet is read from its provider first. Use latest_season to ask add_series for the latest season alone.
+The title that search_titles gave, as it gives it, and for a series its seasons, each with its number, its episodes and where it stands, and the latest season but the specials. A series whose record Axis does not hold yet, or holds from too long ago, is read from its provider first, as on its page; stale says that the provider did not answer. Use latest_season to ask add_series for the latest season alone.
 
 ## Parameters
 
@@ -43,7 +43,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `year` (integer, or null): Its year, when one is known.
   - `overview` (text, untrusted): What it is about, at most 300 characters; empty when the provider says nothing.
   - `poster` (text, or null): The address of a small poster or cover at the provider's own image host (conventions: Posters), fetched without the token; null for none.
-  - `state` (word): Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it and looks for it), downloading, partly_available or available. One of `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`; the list may grow.
+  - `state` (word): Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it, without a file, and looks for it unless a person stopped that on its page), downloading, partly_available or available. One of `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`; the list may grow.
   - `authors` (text, or null, untrusted): A book's authors, as one text; null for another kind.
   - `artist` (text, or null, untrusted): An album's artist credit; null for another kind.
   - `page` (text, or null): Its page in Axis, when Axis has it.
@@ -52,6 +52,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
     - `episodes` (integer, or null): How many episodes the record lists; null when it does not say.
     - `state` (word): Where the season stands, in the words of the title's state. One of `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`; the list may grow.
   - `latest_season` (integer, or null): A series' highest season number but the specials: what add_series takes to ask for the latest season alone. Null for another kind, or when it has none.
+- `stale` (boolean): A series whose record is missing or old, and whose provider did not answer in time: its seasons and latest_season are what Axis read before, and may lack a new one. False for another kind.
 
 ```json
 {
@@ -82,7 +83,8 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
       }
     ],
     "latest_season" : 2
-  }
+  },
+  "stale" : false
 }
 ```
 

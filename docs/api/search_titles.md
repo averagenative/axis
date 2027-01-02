@@ -14,7 +14,7 @@ Search for titles of one kind by name, with where each stands in the library.
 | Destructive | no |
 | Success | 200 |
 
-Asks the details provider of the kind, as Axis's own search does, and answers with at most 20 titles: each with its stored number, for a movie or a series its TMDb number, its name, year, a short overview, a poster address at the provider's image host and where it stands in the library. A search asked in the last minutes is answered from what Axis keeps, and a provider that does not answer in time leaves what Axis found before, marked stale. A search of books is held to the share of look-ups of the token's maker. Titles marked as adult, or whose mark is not known, are never in an answer.
+Asks the details provider of the kind, as Axis's own search does, and answers with at most 20 titles: each with its stored number, for a movie or a series its TMDb number, its name, year, a short overview, a poster address at the provider's image host and where it stands in the library. A search asked in the last minutes is answered from what Axis keeps, and a provider that does not answer in time leaves what Axis found before, marked stale. A search that asks the provider counts in a budget of a minute, 30 for a token and 60 for all tokens together. A search of books is held to the share of look-ups of the token's maker as well. An album is asked of MusicBrainz after everything else that Axis asks it. Titles marked as adult, or whose mark is not known, are never in an answer.
 
 ## Parameters
 
@@ -46,13 +46,13 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `year` (integer, or null): Its year, when one is known.
   - `overview` (text, untrusted): What it is about, at most 300 characters; empty when the provider says nothing.
   - `poster` (text, or null): The address of a small poster or cover at the provider's own image host (conventions: Posters), fetched without the token; null for none.
-  - `state` (word): Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it and looks for it), downloading, partly_available or available. One of `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`; the list may grow.
+  - `state` (word): Where it stands: absent (Axis does not have it), closed (an administrator closed it to requests), declined or requested (a request of the portal for it was declined, or waits for an administrator), wanted (Axis has it, without a file, and looks for it unless a person stopped that on its page), downloading, partly_available or available. One of `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`; the list may grow.
   - `authors` (text, or null, untrusted): A book's authors, as one text; null for another kind.
   - `artist` (text, or null, untrusted): An album's artist credit; null for another kind.
   - `page` (text, or null): Its page in Axis, when Axis has it.
 - `page` (integer): The page.
 - `more` (boolean): There is another page.
-- `stale` (boolean): The provider did not answer in time, or was not asked: the titles are what Axis found before, and may be none.
+- `stale` (boolean): The provider did not answer in time, or was not asked: the titles are what Axis found before, and may be none. That is no error: call again a few seconds later.
 
 ```json
 {
@@ -100,9 +100,9 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 429 | `books-limit` | The token's maker has used their share of look-ups of books: wait says for how long. |
 | 429 | `throttled` | Too many wrong tokens from this address. |
 | 429 | `token-limit` | The token's budget for a minute is spent. |
+| 429 | `token-limit` | The token, or all tokens together, made as many title searches that ask the provider as fit in a minute (30 and 60), or the token its calls; the message says which, and wait for how long. |
 | 500 | `internal` | A fault of Axis; the log has it. |
 | 503 | `busy` | The daemon does not hold its database, or the API's queue is full. |
-| 503 | `busy` | The details provider did not answer, and Axis holds nothing it found before. |
 
 ## Next
 

@@ -21,7 +21,7 @@ For a service that takes and approves requests of its own, such as Jellyseerr: A
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `tmdb_id` | body | integer (1 to 2147483647) | yes | The film's TMDb number, as themoviedb.org's address of it has it. |
-| `for` | body | text (1 to 100 characters) | no | (Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, added to the actor in the title's history ("alice via API (lattice) for @sam:matrix.example.com"), and written nowhere else. It is not an account of Axis's. |
+| `for` | body | text (1 to 100 characters) | no | (Since 1.3.) Who the title is added for, such as the chat account of the person the client acts for: at most 100 characters, without control characters or characters that change the direction of text. It is added to the actor ("alice via API (lattice) for @sam:matrix.example.com") in the title's history and in who added it, as its page shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's. |
 
 ## Example
 

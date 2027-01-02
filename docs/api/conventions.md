@@ -35,7 +35,7 @@ administrator who made it, limited by its scope:
 | Scope | What it may call |
 | --- | --- |
 | `read` | every `GET` operation |
-| `add` | every `GET` operation, `add_movie` and `add_series` |
+| `add` | every `GET` operation, `add_movie`, `add_series`, `add_book` and `add_album` |
 | `act` | every `GET` and every `POST` operation but those named in the other rows |
 | `replace` | what `act` may call, and `prove_profile`, `accept_folder_verdict`, and `start_conversion_run` replacing originals |
 
@@ -60,6 +60,12 @@ waits: the throttle slows the guessing of tokens by counting wrong ones, and
 a token of 256 random bits cannot be guessed. A token has a budget of 300
 calls a minute (429 `token-limit`), and of those 30 acting calls (`POST`, 429
 `act-limit`). An acting call's row on **API access** is kept 90 days.
+
+Title searches (`search_titles`) that ask a details provider have a budget of
+their own: in any 60 seconds 30 for a token, and 60 for all tokens together
+(429 `token-limit`). A search that Axis answers from what it has saved, or
+that joins one under way, is given back when it ends, but it's refused too
+while the budget is used up.
 
 A token also has two ceilings for any 24 hours: 100 titles added and 400
 searches started. Both are settings, on **System**, **Settings**, in the card
@@ -94,8 +100,15 @@ request from, or for, one of the request portal's addresses is answered 403
 - Free text is taken in two places only, each bounded and without control
   characters: `query` of `search_titles` (at most 100 characters), which goes
   to the details provider and nowhere else, and `for` of the four operations
-  that add a title (at most 100), which goes into the title's history with
-  the actor and nowhere else.
+  that add a title (at most 100), which goes where the actor goes.
+- `for` also takes no character that changes the direction of text (400
+  `invalid`). Axis keeps it with the actor in the title's history and as who
+  added the title, gives it to each plugin that takes `title.added`, and for an
+  album also keeps it as who added the artist, when the artist is new, and
+  writes it to its log. The actor and `for` together are at most 200 bytes. A
+  longer `for` is cut at its end: its first 88 characters always stay when they
+  are ASCII, and at least its first 22 otherwise. The maker and the token's name
+  are never cut.
 - What a page asks a person to tick, a call must send as `true`:
   `played_them` to prove a profile, `accept_unknown` to accept an unknown
   playback verdict, `confirm_replace` to start replacing originals. An agent
@@ -169,7 +182,7 @@ Each operation's page lists its errors. These can come from any operation:
 | 403 | `scope` | The token's scope does not allow the operation |
 | 405 | `method` | A method the path does not take |
 | 429 | `throttled` | Too many wrong tokens from this address |
-| 429 | `token-limit` | The token's budget for a minute is spent |
+| 429 | `token-limit` | The token's budget for a minute is spent; for `search_titles` also the budget of title searches, the token's or that of all tokens |
 | 429 | `act-limit` | The token's budget of acting calls for a minute is spent |
 | 429 | `daily-limit` | The token reached a ceiling for 24 hours (`add_movie`, `add_series`, `add_book`, `add_album`); `wait` is `null` when waiting doesn't help |
 | 503 | `busy` | Axis does not hold its database, or the API's queue is full; for `add_movie` and `add_series` also a provider that did not answer |

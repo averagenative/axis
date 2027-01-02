@@ -282,8 +282,8 @@ make_form(HtmxRequest *request)
 	axis_web_auth_add(form, field("Scope", select_of("scope", scope_values, scope_labels, "read"), "scope",
 		"Read: the token may look only. Read and add titles: it may also add movies, series, books and albums, which "
 		"Axis then searches for and downloads, up to the limits under Settings, API, and it may change nothing else; "
-		"choose it for a request service such as Jellyseerr, or an app that asks for titles. Read and act: it may also change things, as you could on the pages "
-		"its operations name, but never add titles or replace originals. Read, act and replace originals: it may also prove a "
+		"choose it for a request service such as Jellyseerr, or an app that asks for titles. Read and act: it may "
+		"also change things, as you could on the pages its operations name, but never add titles or replace originals. Read, act and replace originals: it may also prove a "
 		"conversion profile, accept a folder's unknown playback verdict and start a conversion run that replaces "
 		"originals, which deletes each original once its conversion passes its checks. Choose it only for a "
 		"token that must do that."));

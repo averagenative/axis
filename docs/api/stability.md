@@ -25,3 +25,7 @@ What a client of `/api/v1/` may rely on.
   scope that existed changed its meaning. A client that reads `scope` in the
   answer of `get_token` can meet the new word only when a person gives it a
   token of that scope.
+- **The scope `add` grew once.** Version 1.3 added `add_book` and
+  `add_album` to it, and every token that has the scope may call them. They add
+  nothing until an administrator sets where requested books, and albums added
+  through the API, go.
