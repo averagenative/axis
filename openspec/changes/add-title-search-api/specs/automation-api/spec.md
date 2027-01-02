@@ -104,7 +104,7 @@ The API SHALL offer add_album, in the scope add, taking the stored title's numbe
 - **THEN** the first call adds it with Get this album on, and the second answers `added` false and adds nothing
 
 ### Requirement: What the adds of books and albums refuse
-add_book and add_album SHALL each count one title and one search against the token's ceilings. A title of another kind SHALL be refused with 409 `not-a-book` or `not-an-album`, a title closed to requests with 409 `closed`, a module that is off with 409 `module-off`, and missing defaults with 409 `needs-placement`, each with nothing added.
+add_book and add_album SHALL each count one title and one search against the token's ceilings. A title that Axis has SHALL count nothing and SHALL be answered with `added` false also when a ceiling is reached. A title of another kind SHALL be refused with 409 `not-a-book` or `not-an-album`, a title closed to requests with 409 `closed`, a module that is off with 409 `module-off`, and missing defaults with 409 `needs-placement`, each with nothing added.
 
 #### Scenario: A title of another kind
 - **WHEN** add_book is called with a film's stored title

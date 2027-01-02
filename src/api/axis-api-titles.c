@@ -492,6 +492,26 @@ answer_stored_failure(
 	}
 }
 
+/* Whether Axis has the book or the album of the stored title already. */
+static gboolean
+manages_stored(
+	const AxisApiEngine  *engine,
+	gboolean              book,
+	gint64                title_id,
+	gboolean             *managed,
+	GError              **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[] = { id };
+
+	if (!axis_db_pool_exec(engine->pool, book ? "SELECT 1 FROM book WHERE title_id = $1::bigint" :
+	        "SELECT 1 FROM music_album WHERE title_id = $1::bigint", 1, params, &result, error))
+		return FALSE;
+	*managed = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
 static void
 add_stored(
 	AxisApiCall *call,
@@ -504,6 +524,7 @@ add_stored(
 	g_autoptr(AxisMetaTitle) title = NULL;
 	g_autoptr(GError) error = NULL;
 	g_auto(AxisRequestPlaced) placed = { 0 };
+	gboolean managed = FALSE;
 	gboolean ok;
 
 	axis_api_call_set_target(call, target);
@@ -523,8 +544,12 @@ add_stored(
 		return;
 	}
 	/* What may be added is asked first, so that a token with no room left
-	 * costs nothing; a title Axis has is counted by neither. */
-	if (!axis_api_call_room(call, 1, 1, FALSE))
+	 * costs nothing; a title Axis has needs no room, as add_movie's. */
+	if (!manages_stored(engine, book, title_id, &managed, &error)) {
+		axis_api_call_busy(call, error);
+		return;
+	}
+	if (!managed && !axis_api_call_room(call, 1, 1, FALSE))
 		return;
 	if (book) {
 		AxisRequestDecided decided;
