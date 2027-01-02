@@ -1587,6 +1587,7 @@ typedef struct
 	guint64  size;
 	gboolean filed;	/* in the library from this import, and left in the download */
 	gboolean taken_out;	/* moved into the library: what is at its place is another */
+	gboolean unflushed;	/* in the library, its copy not known to be on the disk */
 } AlbumSong;
 
 /* What the import recorded of an album's songs, and what the look through its
@@ -1617,7 +1618,9 @@ G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Album, album_clear)
  * song is not in the download any more, and a file at its place is another (or
  * the one that a move across volumes kept, which may be the one copy left).
  * Nor is a song filed whose download's file is recorded as kept, in any mode:
- * its copy in the library is not known to be on the disk.
+ * its copy in the library is not known to be on the disk.  (Of a move, a row is
+ * kept for other reasons too, each of them its note; that of a failed flush goes
+ * when the song is linked.)
  */
 static gboolean
 album_read(
@@ -1635,7 +1638,8 @@ album_read(
 	if (!axis_db_pool_exec(self->pool, "SELECT f.path, f.inode, f.size, CASE WHEN i.mode IN ('move', 'move_copy') THEN"
 	        " coalesce(f.source_state IN ('moved', 'deleted', 'gone'), false) ELSE f.library_file_id IS NOT NULL"
 	        " AND coalesce(f.source_state, '') <> 'kept' END, f.source_state, f.dest_dir, f.dest_name, f.dest_inode,"
-	        " r.volume_id, r.rel_path, coalesce(f.dest_size, f.size)"
+	        " r.volume_id, r.rel_path, coalesce(f.dest_size, f.size), f.library_file_id IS NOT NULL"
+	        " AND coalesce(f.source_state, '') = 'kept' AND (f.mode = 'copy' OR f.note IS NULL)"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id LEFT JOIN library_root r ON r.id = i.root_id"
 	        " WHERE f.import_id = $1::bigint AND f.accepted AND f.role = 'track' ORDER BY f.position", 1, params,
 	        &album->rows, error))
@@ -1654,6 +1658,7 @@ album_read(
 		song->size = (guint64)int_at(album->rows, i, 2);
 		song->filed = filed && !c->moved;
 		song->taken_out = filed && c->moved;
+		song->unflushed = g_strcmp0(axis_db_result_get_text(album->rows, i, 11), "t") == 0;
 		g_hash_table_replace(album->songs, g_strdup(path), song);
 	}
 	return TRUE;
@@ -1737,7 +1742,10 @@ album_accounts(
 	if (most > 0 && (guint64)st->st_size <= most)
 		return TRUE;
 	size = axis_size_format((guint64)st->st_size);
-	if (same && !song->taken_out)
+	if (same && song->unflushed)
+		album->refused = g_strdup_printf("it holds a song (%s, %s) whose copy in the library Axis could not confirm was "
+			"written safely to the disk, so Axis keeps the download folder", shown, size);
+	else if (same && !song->taken_out)
 		album->refused = g_strdup_printf("it holds a song that the library does not have from this import (%s, %s), and "
 			"Axis deletes no folder with such a song in it", shown, size);
 	else if (most == AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES)
@@ -1878,6 +1886,11 @@ album_file(
 	song = g_hash_table_lookup(album.songs, "");
 	if (song == NULL || song->inode == 0 || song->inode != (guint64)st->st_ino || song->size != (guint64)st->st_size) {
 		*why = g_strdup("the file there is not the one Axis imported (another file has its name now, or it changed)");
+		return 0;
+	}
+	if (song->unflushed) {
+		*why = g_strdup("Axis could not confirm that the song's copy in the library was written safely to the disk, so it "
+			"keeps the download's file");
 		return 0;
 	}
 	if (!song->filed) {
