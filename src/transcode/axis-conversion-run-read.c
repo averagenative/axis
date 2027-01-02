@@ -463,20 +463,32 @@ axis_conversion_runs_get(
 }
 
 gboolean
-axis_conversion_runs_active(
-	AxisConversionRuns     *self,
-	AxisConversionRunInfo **info,
-	GError                **error
+axis_conversion_runs_unfinished(
+	AxisConversionRuns  *self,
+	guint                limit,
+	GPtrArray          **runs,
+	gint64              *total,
+	GError             **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *n = int_text(CLAMP(limit, 1, 200));
+	const gchar *params[1];
+	guint i;
 
-	*info = NULL;
-	if (!exec(self, "SELECT id FROM conversion_run WHERE state IN ('running', 'paused')"
-	        " ORDER BY (state = 'running') DESC, id DESC LIMIT 1", 0, NULL, &result, error))
+	*runs = NULL;
+	*total = 0;
+	params[0] = n;
+	if (!exec(self, "SELECT " RUN_COLUMNS ", count(*) OVER ()" RUN_FROM
+	        " WHERE r.state IN ('running', 'paused', 'idle', 'ready', 'listing')"
+	        " ORDER BY array_position(ARRAY['running', 'paused', 'idle', 'ready', 'listing'], r.state), r.id DESC"
+	        " LIMIT $1::integer", 1, params, &result, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(result) != 1)
-		return TRUE;
-	return axis_conversion_runs_get(self, int_at(result, 0, 0), info, error);
+	*runs = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_info_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		*total = int_at(result, i, RUN_N_COLUMNS);
+		g_ptr_array_add(*runs, info_from(result, i));
+	}
+	return TRUE;
 }
 
 gboolean

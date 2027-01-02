@@ -34,6 +34,8 @@
 #define ADD axis_web_storage_add
 #define MAX_PENDING 32
 #define LIST_LIMIT 200
+/* The unfinished conversion runs the Conversions page links to. */
+#define RUNS_SHOWN 5
 /* How often a block that follows a conversion in flight asks again. */
 #define PROGRESS_POLL "every 5s"
 #define LATEST_POLL "every 15s"
@@ -508,6 +510,7 @@ typedef struct
 	GPtrArray *records;
 	GPtrArray *revisions;
 	GPtrArray *leftovers;
+	GPtrArray *runs;	/* not finished (AxisConversionRunInfo) */
 	GError    *error;
 } ListWork;
 
@@ -519,6 +522,7 @@ list_work_free(gpointer data)
 	g_clear_pointer(&work->records, g_ptr_array_unref);
 	g_clear_pointer(&work->revisions, g_ptr_array_unref);
 	g_clear_pointer(&work->leftovers, g_ptr_array_unref);
+	g_clear_pointer(&work->runs, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -529,12 +533,15 @@ list_run(
 	gpointer            data
 ){
 	ListWork *work = data;
+	gint64 runs = 0;
 
 	if (!axis_conversions_list(self->conversions, LIST_LIMIT, &work->records, &work->error))
 		return;
 	if (!axis_conversions_trial_revisions(self->conversions, &work->revisions, &work->error))
 		return;
-	axis_conversions_leftovers(self->conversions, &work->leftovers, &work->error);
+	if (!axis_conversions_leftovers(self->conversions, &work->leftovers, &work->error))
+		return;
+	axis_conversion_runs_unfinished(axis_web_conversions_get_runs(self), RUNS_SHOWN, &work->runs, &runs, &work->error);
 }
 
 static HtmxNode *
@@ -818,7 +825,7 @@ list_done(
 
 		ADD(content, axis_web_storage_text("help", where));
 	}
-	ADD(content, axis_web_runs_card());
+	ADD(content, axis_web_runs_card(work->runs));
 	card = axis_web_storage_card("Latest conversions");
 	if (work->records->len == 0) {
 		HtmxP *none = htmx_p_new();

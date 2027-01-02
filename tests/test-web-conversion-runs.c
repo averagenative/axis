@@ -4,7 +4,7 @@
  * and why, a series with its episodes), starting it (trials; replacing only
  * with a proven revision and the box ticked), where it is and why (the
  * polled block), pausing, resuming, cancelling, moving from trials to
- * replacing, taking files out, the limits, the dashboard's piece, a
+ * replacing, taking files out, the limits, the dashboard's card, a
  * conversion's page naming its run; administrators only, with the CSRF
  * token; and every page at scale costing the same few statements
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -805,7 +805,8 @@ test_actions(Fixture *fx, gconstpointer data)
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Conversion run 1 (Every movie library folder)");
+	assert_contains(reply.body, "id=\"dash-runs\"");
+	assert_contains(reply.body, "Every movie library folder. Space saver, version 1");
 	assert_contains(reply.body, "attention-level\">Worth a look</span><a href=\"/conversions/runs/1\"><span></span>"
 		"<bdi>Conversion run 1</bdi><span> is paused: a person paused it.</span></a>");
 	save("dashboard", reply.body);
@@ -2476,7 +2477,7 @@ test_progress(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, status);
 	assert_bar(reply.body, "1 of 1 files within its caps settled (100%)", "1", "1");
 	axis_test_reply_clear(&reply);
-	/* The dashboard's piece of the run carries the same bar. */
+	/* The dashboard's card of the run carries the same bar. */
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/");
 	g_assert_cmpuint(reply.status, ==, 200);
@@ -3397,6 +3398,369 @@ test_save_card_states(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── The dashboard's card ───────────────────────────────────────── */
+
+/* The card "Conversion runs" of the dashboard as @cookie sees it, without the
+ * break opportunities of names, or %NULL for none. */
+static gchar *
+dash_card(
+	Fixture     *fx,
+	const gchar *cookie
+){
+	AxisTestReply reply = get_as(fx, cookie, "/");
+	g_autofree gchar *plain = NULL;
+	gchar *card = NULL;
+	const gchar *at;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	plain = axis_test_web_unbroken(reply.body);
+	at = strstr(plain, "id=\"dash-runs\"");
+	if (at != NULL) {
+		const gchar *end = strstr(at, "</section>");
+
+		g_assert_nonnull(end);
+		card = g_strndup(at, (gsize)(end - at));
+	}
+	axis_test_reply_clear(&reply);
+	return card;
+}
+
+/* A run of every movie folder with its list made, by the pages. */
+static gint64
+dash_planned(Fixture *fx)
+{
+	g_autofree gchar *form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	gint64 run = plan(fx, form);
+
+	list(fx, run);
+	return run;
+}
+
+static guint
+count_of(
+	const gchar *text,
+	const gchar *what
+){
+	guint n = 0;
+
+	for (text = strstr(text, what); text != NULL; text = strstr(text + strlen(what), what))
+		n++;
+	return n;
+}
+
+/*
+ * Spec (conversion-runs, Conversion runs on the dashboard): with no run that
+ * is unfinished there is no card, also on a started dashboard (drawn from
+ * memory), which does not keep a run that ended.
+ */
+static void
+test_dashboard_none(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *over = NULL;
+	gint64 deadline;
+	guint before;
+	gint64 run;
+
+	none = dash_card(fx, fx->admin);
+	g_assert_null(none);
+	movie(fx, "Lantern Hill (2001)", 12);
+	run = dash_planned(fx);
+	axis_web_dashboard_set_tuning(fx->web, 1, 3600 * 1000);
+	axis_web_dashboard_start(fx->web);
+	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	while (axis_web_dashboard_get_readings(fx->web) == 0) {
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	shown = dash_card(fx, fx->admin);
+	g_assert_nonnull(shown);
+	assert_contains(shown, "Ready to start");
+
+	sql(fx, "UPDATE conversion_run SET state = 'finished', finished_at = now() WHERE id = %" G_GINT64_FORMAT, run);
+	/* The page just loaded asked for a reading, which may have begun before
+	 * the run ended: wait for the second from here. */
+	for (before = axis_web_dashboard_get_readings(fx->web); axis_web_dashboard_get_readings(fx->web) < before + 2; ) {
+		guint at = axis_web_dashboard_get_readings(fx->web);
+		AxisTestReply reply = get_as(fx, fx->admin, "/");
+
+		axis_test_reply_clear(&reply);
+		while (axis_web_dashboard_get_readings(fx->web) == at) {
+			g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+			g_main_context_iteration(NULL, TRUE);
+		}
+	}
+	over = dash_card(fx, fx->admin);
+	g_assert_null(over);
+	axis_web_stop(fx->web);
+}
+
+/* Spec: a run whose list is being made, then ready and not started: its
+ * definition in the words of its page, and nothing saved yet. */
+static void
+test_dashboard_ready(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const said[] = {
+		"Every movie library folder", "Space saver, version 1 (locked: trials only)",
+		"Trials or replacements, chosen when it is started"
+	};
+	g_autofree gchar *form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 run;
+	guint i;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	run = plan(fx, form);
+	card = dash_card(fx, fx->admin);
+	g_assert_nonnull(card);
+	assert_contains(card, "Making the list");
+	assert_contains(card, "List of files: Waiting for its turn");
+	assert_lacks(card, "files settled");
+	g_clear_pointer(&card, g_free);
+
+	list(fx, run);
+	card = dash_card(fx, fx->admin);
+	g_assert_nonnull(card);
+	assert_contains(card, "<a href=\"/conversions/runs\">Conversion runs</a>");
+	assert_contains(card, "<a href=\"/conversions/runs/1\">Conversion run 1</a>");
+	assert_contains(card, "Ready to start");
+	assert_contains(card, "0 of 2 files settled (0%)");
+	assert_contains(card, "0 done, 2 waiting");
+	assert_contains(card, "Estimated saving of the whole run: about ");
+	assert_contains(card, ">Open run</a>");
+	assert_contains(card, "As of ");
+	assert_lacks(card, "Saved so far");
+	assert_lacks(card, "Now: ");
+	assert_lacks(card, "<form");
+	/* The run's page says the same. */
+	reply = page(fx, "/conversions/runs/1", NULL);
+	for (i = 0; i < G_N_ELEMENTS(said); i++) {
+		assert_contains(card, said[i]);
+		assert_contains(reply.body, said[i]);
+	}
+	axis_test_reply_clear(&reply);
+	/* The Conversions page leads to it in one click. */
+	reply = page(fx, "/conversions", NULL);
+	assert_contains(reply.body, "<a href=\"/conversions/runs/1\">Conversion run 1: Every movie library folder</a>");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec: a running run that replaces originals, with files done, skipped,
+ * failed and in flight: its counts, its limits, what it saved from what size
+ * to what size, and the file converted now with its percent; with two in
+ * flight, how many.  The card costs the run page's five statements and the
+ * one for the file, whatever the list holds.
+ */
+static void
+test_dashboard_running(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const titles[] = {
+		"Lantern Hill (2001)", "Copper Road (2002)", "Glass Orchard (2003)", "Paper Harbor (2004)", "Tin Meadow (2006)"
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *saved = NULL;
+	g_autofree gchar *name = NULL;
+	AxisConversionRunLimits limits;
+	AxisTestReply reply;
+	gint64 conversion;
+	guint before;
+	guint none;
+	guint i;
+	gint64 run;
+
+	for (i = 0; i < G_N_ELEMENTS(titles); i++)
+		movie(fx, titles[i], 12 + 2 * i);
+	before = axis_db_pool_get_statements_sent(fx->pool);
+	g_assert_null(dash_card(fx, fx->admin));
+	none = axis_db_pool_get_statements_sent(fx->pool) - before;
+
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+	run = dash_planned(fx);
+	memset(&limits, 0, sizeof(limits));
+	limits.at_once = 1;
+	limits.cap_seconds = 48 * 3600;
+	limits.window_start = limits.window_end = -1;
+	g_assert_true(axis_conversion_runs_set_limits(fx->runs, run, &limits, "root", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_conversion_runs_start(fx->runs, run, AXIS_CONVERSION_REPLACE, TRUE, "root", &error));
+	g_assert_no_error(error);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'done', outcome = 'replace', result_size = size / 2,"
+		" settled_at = now() WHERE run_id = %" G_GINT64_FORMAT " AND position = 1", run);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'changed', reason_text = 'It changed.',"
+		" settled_at = now() WHERE run_id = %" G_GINT64_FORMAT " AND position = 2", run);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'failed', reason_code = 'failed', reason_text = 'It failed.',"
+		" settled_at = now() WHERE run_id = %" G_GINT64_FORMAT " AND position = 3", run);
+	step(fx);
+	conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run);
+	g_assert_cmpint(conversion, >, 0);
+	job_running(fx, conversion, 60, "0.5");
+
+	before = axis_db_pool_get_statements_sent(fx->pool);
+	card = dash_card(fx, fx->admin);
+	g_assert_cmpuint(axis_db_pool_get_statements_sent(fx->pool) - before, ==, none + 6);
+	g_assert_nonnull(card);
+	save("dashboard-running", card);
+	assert_contains(card, "Running");
+	assert_contains(card, "Every movie library folder. Space saver, version 1 (proven). Replacements.");
+	assert_contains(card, "Time budget: 2 days from its start.");
+	assert_lacks(card, "Files at once");
+	assert_bar(card, "3 of 5 files settled (60%)", "5", "3");
+	assert_contains(card, "1 done, 1 skipped, 1 failed, 1 in flight, 1 waiting");
+	{
+		gint64 size = N(fx, "SELECT size FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND position = 1", run);
+		g_autofree gchar *from = axis_size_format((guint64)size);
+		g_autofree gchar *to = axis_size_format((guint64)(size / 2));
+		g_autofree gchar *less = axis_size_format((guint64)(size - size / 2));
+
+		saved = g_strdup_printf("Saved so far: %s (from %s to %s).", less, from, to);
+	}
+	assert_contains(card, saved);
+	name = g_path_get_basename(Q(fx, "SELECT rel_path FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run));
+	assert_contains(card, "Now: ");
+	assert_contains(card, name);
+	assert_contains(card, "Encoding: 50%");
+	g_assert_cmpuint(count_of(card, "class=\"button"), ==, 1);
+
+	/* Its page says what the card says. */
+	reply = page(fx, "/conversions/runs/1", NULL);
+	assert_contains(reply.body, "Replacements: each converted file takes its original");
+	assert_contains(reply.body, "2 days from its start");
+	assert_bar(reply.body, "3 of 5 files settled (60%)", "5", "3");
+	axis_test_reply_clear(&reply);
+
+	/* Two in flight: the count. */
+	sql(fx, "UPDATE conversion_run_entry SET state = 'asked' WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'waiting'", run);
+	g_clear_pointer(&card, g_free);
+	card = dash_card(fx, fx->admin);
+	assert_contains(card, "Now: 2 files are being converted or checked.");
+	assert_lacks(card, name);
+
+	/* On, and asking for nothing: it waits, and the card says for what. */
+	sql(fx, "UPDATE conversion_run SET wait_code = 'hours', wait_text = 'It is outside its hours.', wait_since = now(),"
+		" window_start = 1320, window_end = 360 WHERE id = %" G_GINT64_FORMAT, run);
+	g_clear_pointer(&card, g_free);
+	card = dash_card(fx, fx->admin);
+	assert_contains(card, "Waiting: It is outside its hours. Since ");
+	assert_contains(card, "Hours it asks for files: From 22:00 to 06:00 (this server");
+	assert_lacks(card, ">Running<");
+}
+
+/* Spec: a paused run says why and since when, paused by a person or by
+ * itself; a run of trials says that what it saved replaced nothing. */
+static void
+test_dashboard_paused(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *card = NULL;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	run = dash_planned(fx);
+	g_assert_true(axis_conversion_runs_start(fx->runs, run, AXIS_CONVERSION_TRIAL, FALSE, "root", &error));
+	g_assert_no_error(error);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'done', outcome = 'trial', result_size = size / 2,"
+		" settled_at = now() WHERE run_id = %" G_GINT64_FORMAT " AND position = 1", run);
+	g_assert_true(axis_conversion_runs_pause(fx->runs, run, "root", &error));
+	g_assert_no_error(error);
+	card = dash_card(fx, fx->admin);
+	g_assert_nonnull(card);
+	assert_contains(card, ">Paused<");
+	assert_contains(card, "Paused by root. Since ");
+	assert_contains(card, "(locked: trials only). Trials.");
+	assert_contains(card, "1 done, 1 waiting");
+	assert_contains(card, "Saved so far: (as trials, nothing replaced) ");
+	assert_lacks(card, "skipped");
+	assert_lacks(card, "failed");
+	assert_lacks(card, "Resume");
+
+	sql(fx, "UPDATE conversion_run SET pause_code = 'failures', pause_text = '3 files in a row failed.' WHERE id = %"
+		G_GINT64_FORMAT, run);
+	g_clear_pointer(&card, g_free);
+	card = dash_card(fx, fx->admin);
+	assert_contains(card, "The run paused itself. 3 files in a row failed. Since ");
+}
+
+/* Spec: at most three runs, the running one first, then the paused, then
+ * those set up, the newest first; the others are a link to the list. */
+static void
+test_dashboard_many(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *card = NULL;
+	const gchar *running;
+	const gchar *paused;
+	const gchar *ready;
+	AxisTestReply reply;
+
+	sql(fx, "INSERT INTO conversion_run (revision_id, scope, scope_text, state, outcome, created_by, started_by,"
+		" started_at, pause_code, pause_text, paused_by, paused_at) VALUES"
+		" (%" G_GINT64_FORMAT ", 'movies', 'Every movie library folder', 'running', 'trial', 'root', 'root', now(),"
+		"  NULL, NULL, NULL, NULL),"
+		" (%" G_GINT64_FORMAT ", 'movies', 'Every movie library folder', 'paused', 'trial', 'root', 'root', now(),"
+		"  'person', 'Paused by root.', 'root', now()),"
+		" (%" G_GINT64_FORMAT ", 'tv', 'Every TV library folder', 'ready', 'trial', 'root', NULL, NULL,"
+		"  NULL, NULL, NULL, NULL),"
+		" (%" G_GINT64_FORMAT ", 'tv', 'Every TV library folder', 'ready', 'trial', 'root', NULL, NULL,"
+		"  NULL, NULL, NULL, NULL),"
+		" (%" G_GINT64_FORMAT ", 'tv', 'Every TV library folder', 'ready', 'trial', 'root', NULL, NULL,"
+		"  NULL, NULL, NULL, NULL)", fx->space_saver, fx->space_saver, fx->space_saver, fx->space_saver,
+		fx->space_saver);
+	card = dash_card(fx, fx->admin);
+	g_assert_nonnull(card);
+	running = strstr(card, ">Conversion run 1</a>");
+	paused = strstr(card, ">Conversion run 2</a>");
+	ready = strstr(card, ">Conversion run 5</a>");
+	g_assert_nonnull(running);
+	g_assert_true(paused > running);
+	g_assert_true(ready > paused);
+	assert_lacks(card, "Conversion run 3");
+	assert_lacks(card, "Conversion run 4");
+	g_assert_cmpuint(count_of(card, ">Open run</a>"), ==, 3);
+	assert_contains(card, "<a href=\"/conversions/runs\">and 2 more</a>");
+
+	/* Three are all shown, with no such line. */
+	sql(fx, "UPDATE conversion_run SET state = 'cancelled', finished_at = now() WHERE id IN (3, 4)");
+	g_clear_pointer(&card, g_free);
+	card = dash_card(fx, fx->admin);
+	g_assert_cmpuint(count_of(card, ">Open run</a>"), ==, 3);
+	assert_lacks(card, " more</a>");
+	reply = get_as(fx, fx->admin, "/conversions");
+	assert_lacks(reply.body, "href=\"/conversions/runs/3\"");
+	assert_contains(reply.body, "href=\"/conversions/runs/5\"");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec: a person who is not an administrator sees no card, and nothing of
+ * the run. */
+static void
+test_dashboard_viewer(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	dash_planned(fx);
+	card = dash_card(fx, fx->admin);
+	g_assert_nonnull(card);
+	reply = get_as(fx, fx->viewer, "/");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "dash-runs");
+	assert_lacks(reply.body, "Conversion run");
+	assert_lacks(reply.body, "Every movie library folder");
+	assert_lacks(reply.body, "/conversions/runs");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── The API: a run's list, and taking out of it ─────────────────── */
 
 typedef struct
@@ -3724,6 +4088,12 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-space-figures", Fixture, WITH_SAVINGS, test_save_space_figures);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-card-runs", Fixture, NULL, test_save_card_runs);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-card-states", Fixture, NULL, test_save_card_states);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/none", Fixture, NULL, test_dashboard_none);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/ready", Fixture, NULL, test_dashboard_ready);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/running", Fixture, NULL, test_dashboard_running);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/paused", Fixture, NULL, test_dashboard_paused);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/many", Fixture, NULL, test_dashboard_many);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/dashboard/viewer", Fixture, NULL, test_dashboard_viewer);
 	g_test_add_func("/web/conversion-runs/progress-figures", test_progress_figures);
 	return g_test_run();
 }

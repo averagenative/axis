@@ -945,13 +945,19 @@ axis_conversion_runs_waiting(
 	GError             **error
 );
 
-/* The run that is running, else the newest paused one, for the dashboard;
- * %NULL (and TRUE) when there is none. */
+/* The runs that are not finished (nor cancelled, nor failed), at most @limit
+ * of them, without their totals or counts (only the run's row, in one
+ * statement over the few rows of conversion_run): the running one first,
+ * then the paused, those that wait (idle), those ready to start and those
+ * whose list is being made, the newest first among each.  *@total: how many
+ * there are. */
 gboolean
-axis_conversion_runs_active(
-	AxisConversionRuns     *self,
-	AxisConversionRunInfo **info,
-	GError                **error
+axis_conversion_runs_unfinished(
+	AxisConversionRuns  *self,
+	guint                limit,
+	GPtrArray          **runs,
+	gint64              *total,
+	GError             **error
 );
 
 /**

@@ -2793,6 +2793,12 @@ fieldset.attach-disk {
 	margin-bottom: 0;
 }
 
+/* A conversion run on the dashboard: its lines close together. */
+.dash-run > p,
+.dash-run > .conversion-progress {
+	margin: 0 0 0.375rem;
+}
+
 .dash-subhead {
 	margin: 1rem 0 0.375rem;
 	color: var(--text-muted);
