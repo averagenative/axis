@@ -3,7 +3,7 @@
  * runs, planning one, a run's page (its review before it starts, where it is
  * and why while it runs, its list a page at a time, what is not in it), a
  * movie or series of its list, the files left out for a reason, the actions,
- * and the dashboard's piece
+ * and the dashboard's card of the runs that are not finished
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every page and form is an administrator's (AXIS_WEB_ROUTE_ADMIN), every
@@ -20,6 +20,7 @@
 
 #include "core/axis-size.h"
 #include "library/axis-library-name.h"
+#include "web/axis-web-action-row.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -35,6 +36,8 @@
 /* The files of a run held for a person shown on its page at most. */
 #define HELD_PAGE 500
 #define STATUS_POLL "every 15s"
+/* The runs on the dashboard at most; more are a link to the list. */
+#define DASH_RUNS 3
 
 struct _AxisWebRuns
 {
@@ -1165,13 +1168,34 @@ files_bar(const AxisConversionRunInfo *info)
 	return axis_web_conversions_bar((gdouble)settled, (gdouble)of, text);
 }
 
+/* The saving estimated for the files within the run's caps (of the whole
+ * list when it has none). */
+static gint64
+run_estimate(
+	const AxisConversionRunInfo *info,
+	gboolean                    *capped
+){
+	*capped = info->cap_files > 0 || info->cap_bytes > 0;
+	return *capped ? info->cap_bytes_in - info->cap_mid_in : info->bytes - info->mid;
+}
+
+/* What the files done saved, from what size to what size. */
+static gchar *
+saved_text(const AxisConversionRunInfo *info)
+{
+	g_autofree gchar *real = saving_sentence(info->done_before, info->done_after);
+
+	return g_strdup_printf("%s%s", g_strcmp0(info->outcome, "replace") == 0 || info->done_trials == 0 ? "" :
+		"(as trials, nothing replaced) ", real);
+}
+
 /* The bytes saved so far against the saving estimated for the files within
  * the caps; NULL while nothing is done or nothing is estimated. */
 static HtmxNode *
 saved_bar(const AxisConversionRunInfo *info)
 {
-	gboolean capped = info->cap_files > 0 || info->cap_bytes > 0;
-	gint64 estimate = capped ? info->cap_bytes_in - info->cap_mid_in : info->bytes - info->mid;
+	gboolean capped;
+	gint64 estimate = run_estimate(info, &capped);
 	gint64 saved = MAX(info->done_before - info->done_after, 0);
 	gint64 part = MIN(saved, estimate);
 	g_autofree gchar *saved_text = NULL;
@@ -1192,34 +1216,67 @@ saved_bar(const AxisConversionRunInfo *info)
 	return axis_web_conversions_bar((gdouble)percent, 100.0, text);
 }
 
-/* A standing run: what it waits for, its last look for new files, what it
- * took since its list was made, and the library folders it does not cover.
- * A run whose standing was switched off with files left, idle until it can
- * convert them, says what it waits for too. */
-static void
-standing_facts(
-	HtmxNode                    *card,
-	HtmxNode                    *facts,
-	const AxisConversionRunInfo *info
+/* What a run is doing, as a badge.  One that is on but asks for nothing now
+ * (conversion work is paused, no worker, outside its hours) is waiting, not
+ * running: why_text() says for what. */
+static HtmxNode *
+run_badge(const AxisConversionRunInfo *info)
+{
+	if ((g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) ||
+	    (g_strcmp0(info->state, "idle") == 0 && info->waiting_in > 0))
+		return axis_web_browser_badge("Waiting", "badge-warn");
+	return state_badge(info->state);
+}
+
+/* Why a run that is paused or waits does, and since when in *@since_us (0:
+ * not known); NULL for a run that does neither.  A run whose standing was
+ * switched off with files left, idle until it can convert them, says what it
+ * waits for too. */
+static gchar *
+why_text(
+	const AxisConversionRunInfo *info,
+	gint64                      *since_us
 ){
 	gboolean idle = g_strcmp0(info->state, "idle") == 0;
-	gboolean live = idle || g_strcmp0(info->state, "running") == 0 || g_strcmp0(info->state, "paused") == 0;
 
+	*since_us = 0;
+	if (g_strcmp0(info->state, "paused") == 0 && info->pause_text != NULL) {
+		*since_us = info->paused_us;
+		return g_strcmp0(info->pause_code, "person") == 0 || g_strcmp0(info->pause_code, "added") == 0 ?
+			g_strdup(info->pause_text) : g_strdup_printf("The run paused itself. %s", info->pause_text);
+	}
+	if (g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) {
+		*since_us = info->wait_us;
+		return g_strdup_printf("Waiting: %s", info->wait_text);
+	}
 	if (idle && info->waiting_in > 0) {
 		g_autofree gchar *files = g_strdup_printf("%" G_GINT64_FORMAT " file%s wait%s to be converted", info->waiting_in,
 			info->waiting_in == 1 ? "" : "s", info->waiting_in == 1 ? "s" : "");
-		g_autofree gchar *text = info->other_running > 0 ? g_strdup_printf("%s: conversion run %" G_GINT64_FORMAT " is "
-			"running, and this one goes on by itself when that one is done or paused.", files, info->other_running) :
-			info->wait_text != NULL ? g_strdup_printf("%s, and the run waits without holding the place of the one "
-			"run that converts: %s", files, info->wait_text) : g_strdup_printf("%s: the run goes on by itself within a "
-			"minute.", files);
 
-		ADD(card, axis_web_storage_text("notice", text));
-	} else if (idle && info->standing) {
-		ADD(card, axis_web_storage_text("notice", "Waiting for new files: every file of its list is done or was "
-			"skipped. The run takes the files that arrive in its library folders and converts them in turn; until then "
-			"it asks a worker for nothing."));
+		if (info->other_running > 0)
+			return g_strdup_printf("%s: conversion run %" G_GINT64_FORMAT " is running, and this one goes on by itself "
+				"when that one is done or paused.", files, info->other_running);
+		if (info->wait_text == NULL)
+			return g_strdup_printf("%s: the run goes on by itself within a minute.", files);
+		*since_us = info->wait_us;
+		return g_strdup_printf("%s, and the run waits without holding the place of the one run that converts: %s", files,
+			info->wait_text);
 	}
+	if (idle && info->standing)
+		return g_strdup("Waiting for new files: every file of its list is done or was skipped. The run takes the files "
+			"that arrive in its library folders and converts them in turn; until then it asks a worker for nothing.");
+	return NULL;
+}
+
+/* A standing run: its last look for new files, what it took since its list
+ * was made, and the library folders it does not cover. */
+static void
+standing_facts(
+	HtmxNode                    *facts,
+	const AxisConversionRunInfo *info
+){
+	gboolean live = g_strcmp0(info->state, "idle") == 0 || g_strcmp0(info->state, "running") == 0 || g_strcmp0(info->state, "paused") == 0;
+
 	if (!info->standing || !live)
 		return;
 	if (info->looked_us <= 0) {
@@ -1301,6 +1358,17 @@ held_card(
 	return card;
 }
 
+/* How far the list of a run that is being listed is, and its label. */
+static gchar *
+list_text(const AxisConversionRunInfo *info)
+{
+	return g_strdup_printf("%s%s%s", g_strcmp0(info->list_job_state, "running") == 0 ? "Being made" :
+		"Waiting for its turn", info->list_message != NULL ? ": " : "", info->list_message != NULL ?
+		info->list_message : "");
+}
+
+#define LIST_LABEL(info) ((info)->relist_state != NULL ? "Adding the files Axis keeps" : "List of files")
+
 /* Where the run is and why: the block the page polls. */
 static HtmxNode *
 status_block(
@@ -1313,6 +1381,8 @@ status_block(
 	gboolean live = g_strcmp0(info->state, "listing") == 0 || g_strcmp0(info->state, "running") == 0 ||
 		(g_strcmp0(info->state, "paused") == 0 && info->asked > 0) || info->asked > 0;
 	gint64 listed = info->waiting + info->asked + info->done + info->skipped + info->failed;
+	gint64 since = 0;
+	g_autofree gchar *why = why_text(info, &since);
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(block), "run-status");
@@ -1323,44 +1393,29 @@ status_block(
 		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-trigger", STATUS_POLL);
 		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-swap", "outerHTML");
 	}
-	/* A run that is on but asks for nothing now (conversion work is paused,
-	 * no worker, outside its hours) is waiting, not running: the reason is
-	 * in the notice above the bar. */
-	if ((g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) ||
-	    (g_strcmp0(info->state, "idle") == 0 && info->waiting_in > 0))
-		axis_web_browser_fact_node(facts, "State", axis_web_browser_badge("Waiting", "badge-warn"));
-	else
-		axis_web_browser_fact_node(facts, "State", state_badge(info->state));
+	axis_web_browser_fact_node(facts, "State", run_badge(info));
 	if (g_strcmp0(info->state, "listing") == 0) {
-		g_autofree gchar *text = g_strdup_printf("%s%s%s", info->list_job_state != NULL &&
-			g_strcmp0(info->list_job_state, "running") == 0 ? "Being made" : "Waiting for its turn",
-			info->list_message != NULL ? ": " : "", info->list_message != NULL ? info->list_message : "");
+		g_autofree gchar *text = list_text(info);
 
-		axis_web_browser_fact(facts, info->relist_state != NULL ? "Adding the files Axis keeps" : "List of files", text);
+		axis_web_browser_fact(facts, LIST_LABEL(info), text);
 	}
 	if (g_strcmp0(info->state, "failed") == 0 && info->list_text != NULL)
 		ADD(card, axis_web_storage_text("notice notice-error", info->list_text));
 	/* Kept files that could not be added: the run is as it was, and says so. */
 	if (g_strcmp0(info->state, "failed") != 0 && g_strcmp0(info->state, "listing") != 0 && info->list_text != NULL)
 		ADD(card, axis_web_storage_text("notice notice-error", info->list_text));
-	if (g_strcmp0(info->state, "paused") == 0 && info->pause_text != NULL) {
-		g_autofree gchar *text = g_strcmp0(info->pause_code, "person") == 0 || g_strcmp0(info->pause_code, "added") == 0 ?
-			g_strdup(info->pause_text) : g_strdup_printf("The run paused itself. %s", info->pause_text);
+	if (why != NULL) {
+		gboolean paused = g_strcmp0(info->state, "paused") == 0;
 
-		ADD(card, axis_web_storage_text("notice notice-warning", text));
+		ADD(card, axis_web_storage_text(paused ? "notice notice-warning" : "notice", why));
 		/* Where the verdict, its devices and the acceptance of unknown are. */
-		if (g_strcmp0(info->pause_code, "verdict") == 0)
+		if (paused && g_strcmp0(info->pause_code, "verdict") == 0)
 			ADD(card, axis_web_browser_link("/compat/verdicts", "Player compatibility, Playback verdicts"));
-	}
-	if (g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) {
-		g_autofree gchar *text = g_strdup_printf("Waiting: %s", info->wait_text);
-
-		ADD(card, axis_web_storage_text("notice", text));
 	}
 	if ((g_strcmp0(info->state, "finished") == 0 || g_strcmp0(info->state, "cancelled") == 0) &&
 	    info->finish_text != NULL)
 		axis_web_browser_fact(facts, "How it ended", info->finish_text);
-	standing_facts(card, facts, info);
+	standing_facts(facts, info);
 	if (listed > 0 || info->done > 0) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " files done; %"
 			G_GINT64_FORMAT " skipped, %" G_GINT64_FORMAT " failed, %" G_GINT64_FORMAT " waiting%s", info->done, listed,
@@ -1374,10 +1429,9 @@ status_block(
 			ADD(card, files_bar(info));
 	}
 	if (info->done > 0) {
-		g_autofree gchar *real = saving_sentence(info->done_before, info->done_after);
+		g_autofree gchar *real = saved_text(info);
 		g_autofree gchar *estimated = saving_sentence(info->done_before, info->done_estimate);
-		g_autofree gchar *text = g_strdup_printf("%s%s; estimated %s", g_strcmp0(info->outcome, "replace") == 0 ||
-			info->done_trials == 0 ? "" : "(as trials, nothing replaced) ", real, estimated);
+		g_autofree gchar *text = g_strdup_printf("%s; estimated %s", real, estimated);
 
 		axis_web_browser_fact(facts, "Saved so far", text);
 	}
@@ -1435,6 +1489,84 @@ status_block(
 	return HTMX_NODE(block);
 }
 
+/* ── What a run is: the run's page and the dashboard say it with these ─ */
+
+/* Whether it replaces originals or makes trials.  That is chosen when a run
+ * is started; until then its stored outcome is only the default. */
+static const gchar *
+outcome_text(const AxisConversionRunInfo *info)
+{
+	if (g_strcmp0(info->outcome, "replace") == 0)
+		return "Replacements";
+	if (info->started_by != NULL)
+		return "Trials";
+	return info->standing ? "Replacements, once it is started" : "Trials or replacements, chosen when it is started";
+}
+
+#define STANDING_TEXT \
+	"Standing: it takes the movies and episodes that arrive in its library folders after its list was made"
+
+typedef struct
+{
+	const gchar *label;
+	gchar       *text;
+} Limit;
+
+static void
+limit_free(Limit *limit)
+{
+	g_free(limit->text);
+	g_free(limit);
+}
+
+static void
+add_limit(
+	GPtrArray   *limits,
+	const gchar *label,
+	gchar       *text
+){
+	Limit *limit = g_new0(Limit, 1);
+
+	limit->label = label;
+	limit->text = text;
+	g_ptr_array_add(limits, limit);
+}
+
+/* The limits set on a run (Limit): its caps, its time budget, its hours, and
+ * how many files at once when that is more than one, or with @always. */
+static GPtrArray *
+run_limits(
+	const AxisConversionRunInfo *info,
+	gboolean                     always
+){
+	GPtrArray *limits = g_ptr_array_new_with_free_func((GDestroyNotify)limit_free);
+
+	if (always || info->at_once > 1)
+		add_limit(limits, "Files at once", g_strdup_printf("%d at a time (never more than the connected workers can "
+			"take)", info->at_once));
+	if (info->cap_files > 0 || info->cap_bytes > 0) {
+		g_autofree gchar *saving = size_text(info->cap_bytes_in - info->cap_mid_in);
+
+		add_limit(limits, "Within the run's caps", g_strdup_printf("The first %" G_GINT64_FORMAT " movies and series (%"
+			G_GINT64_FORMAT " files, estimated to save %s): %s%s%s", info->cap_units_in, info->cap_files_in, saving,
+			info->cap_files > 0 ? "a cap of files" : "", info->cap_files > 0 && info->cap_bytes > 0 ? " and " : "",
+			info->cap_bytes > 0 ? "a cap of saving" : ""));
+	}
+	if (info->cap_seconds > 0) {
+		g_autofree gchar *budget = duration_text(info->cap_seconds);
+
+		add_limit(limits, "Time budget", g_strdup_printf("%s from its start", budget));
+	}
+	if (info->window_start >= 0) {
+		g_autofree gchar *from = axis_conversion_run_clock_text(info->window_start);
+		g_autofree gchar *to = axis_conversion_run_clock_text(info->window_end);
+
+		add_limit(limits, "Hours it asks for files", g_strdup_printf("From %s to %s (this server's local time)", from,
+			to));
+	}
+	return limits;
+}
+
 /* What the run does and with what. */
 static HtmxNode *
 what_card(
@@ -1446,14 +1578,15 @@ what_card(
 	g_autofree gchar *profile = profile_text(info);
 	g_autofree gchar *made = axis_web_format_time(info->created_us, "");
 	g_autofree gchar *who = g_strdup_printf("%s, %s", info->created_by, made);
-	g_autofree gchar *at_once = g_strdup_printf("%d at a time (never more than the connected workers can take)",
-		info->at_once);
+	g_autofree gchar *outcome = g_strdup_printf("%s%s", outcome_text(info), g_strcmp0(info->outcome, "replace") == 0 ?
+		": each converted file takes its original's place once it has passed every check" : info->started_by != NULL ?
+		": each converted file is kept aside to be played; the library is not touched" : "");
+	g_autoptr(GPtrArray) limits = run_limits(info, TRUE);
+	guint i;
 
 	axis_web_browser_fact(facts, "Files it looks at", info->scope_text);
 	axis_web_browser_fact(facts, "Conversion profile", profile);
-	axis_web_browser_fact(facts, "Trials or replacements", g_strcmp0(info->outcome, "replace") == 0 ?
-		"Replacements: each converted file takes its original's place once it has passed every check" :
-		"Trials: each converted file is kept aside to be played; the library is not touched");
+	axis_web_browser_fact(facts, "Trials or replacements", outcome);
 	if (info->confirmed_by != NULL) {
 		g_autofree gchar *when = axis_web_format_time(info->confirmed_us, "");
 		g_autofree gchar *text = g_strdup_printf("%s, %s", info->confirmed_by, when);
@@ -1473,8 +1606,7 @@ what_card(
 	axis_web_browser_fact(facts, "Order of the list", order_help(info->order));
 	if (info->standing) {
 		g_autofree gchar *wait = info->quiet_s > 0 ? duration_text(info->quiet_s) : NULL;
-		g_autofree gchar *text = g_strdup_printf("Standing: it takes the movies and episodes that arrive in its library "
-			"folders after its list was made, decided by the same rules, once each has settled%s%s%s; and when its list "
+		g_autofree gchar *text = g_strdup_printf(STANDING_TEXT ", decided by the same rules, once each has settled%s%s%s; and when its list "
 			"is done it waits for them rather than finish. New files go after every file there is.",
 			wait != NULL ? " and has been in the library for " : "", wait != NULL ? wait : "",
 			wait != NULL ? " (Settings, \"Before a standing run takes a new file, wait\")" : "");
@@ -1494,28 +1626,10 @@ what_card(
 
 		axis_web_browser_fact(facts, "Started by", text);
 	}
-	axis_web_browser_fact(facts, "Files at once", at_once);
-	if (info->cap_files > 0 || info->cap_bytes > 0) {
-		g_autofree gchar *saving = size_text(info->cap_bytes_in - info->cap_mid_in);
-		g_autofree gchar *text = g_strdup_printf("The first %" G_GINT64_FORMAT " movies and series (%" G_GINT64_FORMAT
-			" files, estimated to save %s): %s%s%s", info->cap_units_in, info->cap_files_in, saving,
-			info->cap_files > 0 ? "a cap of files" : "", info->cap_files > 0 && info->cap_bytes > 0 ? " and " : "",
-			info->cap_bytes > 0 ? "a cap of saving" : "");
+	for (i = 0; i < limits->len; i++) {
+		const Limit *limit = g_ptr_array_index(limits, i);
 
-		axis_web_browser_fact(facts, "Within the run's caps", text);
-	}
-	if (info->cap_seconds > 0) {
-		g_autofree gchar *budget = duration_text(info->cap_seconds);
-		g_autofree gchar *text = g_strdup_printf("%s from its start", budget);
-
-		axis_web_browser_fact(facts, "Time budget", text);
-	}
-	if (info->window_start >= 0) {
-		g_autofree gchar *from = axis_conversion_run_clock_text(info->window_start);
-		g_autofree gchar *to = axis_conversion_run_clock_text(info->window_end);
-		g_autofree gchar *text = g_strdup_printf("From %s to %s (this server's local time)", from, to);
-
-		axis_web_browser_fact(facts, "Hours it asks for files", text);
+		axis_web_browser_fact(facts, limit->label, limit->text);
 	}
 	if (g_strcmp0(info->outcome, "trial") == 0) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " trials needed to "
@@ -3540,60 +3654,244 @@ handle_confirm_added(HtmxRequest *request, GHashTable *params, gpointer user_dat
 
 /* ── The dashboard ──────────────────────────────────────────────── */
 
+/* A run on the dashboard: what its page reads for its progress. */
+typedef struct
+{
+	AxisConversionRunInfo *info;
+	GPtrArray             *in_flight;	/* read for one file only, else NULL */
+} DashRun;
+
+typedef struct
+{
+	GPtrArray *runs;	/* of DashRun* */
+	gint64     others;	/* not finished either, and not shown */
+	gint64     taken_us;
+} DashFigures;
+
+static void
+dash_run_free(DashRun *run)
+{
+	axis_conversion_run_info_free(run->info);
+	g_clear_pointer(&run->in_flight, g_ptr_array_unref);
+	g_free(run);
+}
+
+static void
+dashboard_free(gpointer data)
+{
+	DashFigures *figures = data;
+
+	g_ptr_array_unref(figures->runs);
+	g_free(figures);
+}
+
+/*
+ * One statement while no run is unfinished.  Else, for each run shown, the
+ * five of its page's progress (counts and sums grouped by the database), and
+ * one more for a run with one file in flight, which is named: no entry of a
+ * list is read beyond that one.
+ */
 static gpointer
 dashboard_collect(gpointer user_data)
 {
 	AxisWebRuns *self = user_data;
 	g_autoptr(GError) error = NULL;
-	AxisConversionRunInfo *info = NULL;
+	g_autoptr(GPtrArray) unfinished = NULL;
+	DashFigures *figures;
+	gint64 total = 0;
+	guint i;
 
-	if (!axis_conversion_runs_active(self->runs, &info, &error)) {
+	if (!axis_conversion_runs_unfinished(self->runs, DASH_RUNS, &unfinished, &total, &error)) {
 		g_debug("dashboard: cannot read the conversion runs: %s", error->message);
 		return NULL;
 	}
-	return info;
+	/* Never NULL for none: a started dashboard keeps what a part last gave
+	 * when it gives nothing, and a run that ended would stay on it. */
+	figures = g_new0(DashFigures, 1);
+	figures->runs = g_ptr_array_new_with_free_func((GDestroyNotify)dash_run_free);
+	figures->others = total - unfinished->len;
+	figures->taken_us = g_get_real_time();
+	for (i = 0; i < unfinished->len; i++) {
+		const AxisConversionRunInfo *row = g_ptr_array_index(unfinished, i);
+		DashRun *run = g_new0(DashRun, 1);
+
+		g_ptr_array_add(figures->runs, run);
+		if (!axis_conversion_runs_get(self->runs, row->id, &run->info, &error) ||
+		    (run->info->asked == 1 &&
+		     !axis_conversion_runs_in_flight(self->runs, row->id, &run->in_flight, &error))) {
+			g_debug("dashboard: cannot read conversion run %" G_GINT64_FORMAT ": %s", row->id, error->message);
+			dashboard_free(figures);
+			return NULL;
+		}
+	}
+	return figures;
+}
+
+static HtmxNode *
+dash_span(const gchar *text)
+{
+	HtmxSpan *span = htmx_span_new();
+
+	htmx_node_set_text_content(HTMX_NODE(span), text);
+	return HTMX_NODE(span);
+}
+
+/* What is converted or checked now: the file and how far it is, or how many
+ * files.  NULL for nothing. */
+static HtmxNode *
+dash_now(const DashRun *run)
+{
+	HtmxP *line;
+
+	if (run->info->asked > 1) {
+		g_autofree gchar *text = g_strdup_printf("Now: %" G_GINT64_FORMAT " files are being converted or checked.",
+			run->info->asked);
+
+		return axis_web_storage_text(NULL, text);
+	}
+	if (run->in_flight == NULL || run->in_flight->len == 0)
+		return NULL;
+	line = htmx_p_new();
+	{
+		const AxisConversionRunEntry *e = g_ptr_array_index(run->in_flight, 0);
+		AxisConversionProgress progress;
+		g_autofree gchar *how = NULL;
+		g_autofree gchar *text = NULL;
+
+		axis_conversion_progress(e->conversion_state, e->outcome, e->job_state, e->job_fraction, e->job_running_s,
+			e->verify_state, e->verify_fraction, e->verify_running_s, e->duration_ms, &progress);
+		how = progress.stage != NULL ? axis_web_conversions_progress_text(&progress) :
+			g_strdup(axis_conversion_state_label(e->conversion_state));
+		text = g_strdup_printf(". %s", how);
+		ADD(line, dash_span("Now: "));
+		ADD(line, entry_name(e, TRUE));
+		ADD(line, dash_span(text));
+	}
+	return HTMX_NODE(line);
+}
+
+/* One run: what it is, where it is and why, what it saved, and the way to
+ * its page. */
+static HtmxNode *
+dash_run_new(const DashRun *run)
+{
+	const AxisConversionRunInfo *info = run->info;
+	g_autofree gchar *href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, info->id);
+	g_autofree gchar *name = run_title(info->id);
+	g_autofree gchar *profile = profile_text(info);
+	g_autofree gchar *definition = g_strdup_printf("%s. %s. %s.%s", info->scope_text, profile, outcome_text(info),
+		info->standing ? " " STANDING_TEXT "." : "");
+	g_autoptr(GPtrArray) limits = run_limits(info, FALSE);
+	g_autofree gchar *why = NULL;
+	HtmxDiv *piece = htmx_div_new();
+	HtmxP *line = htmx_p_new();
+	HtmxNode *now;
+	gint64 listed = info->waiting + info->asked + info->done + info->skipped + info->failed;
+	gint64 estimate;
+	gint64 since = 0;
+	gboolean capped;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(piece), "dash-piece");
+	htmx_element_add_class(HTMX_ELEMENT(piece), "dash-run");
+	ADD(line, axis_web_browser_link(href, name));
+	ADD(line, dash_span(" "));
+	ADD(line, run_badge(info));
+	ADD(piece, line);
+	ADD(piece, axis_web_storage_text(NULL, definition));
+	if (limits->len > 0) {
+		g_autoptr(GString) text = g_string_new(NULL);
+
+		for (i = 0; i < limits->len; i++) {
+			const Limit *limit = g_ptr_array_index(limits, i);
+
+			g_string_append_printf(text, "%s%s: %s.", i > 0 ? " " : "", limit->label, limit->text);
+		}
+		ADD(piece, axis_web_storage_text("help", text->str));
+	}
+	if (g_strcmp0(info->state, "listing") == 0) {
+		g_autofree gchar *how = list_text(info);
+		g_autofree gchar *text = g_strdup_printf("%s: %s", LIST_LABEL(info), how);
+
+		ADD(piece, axis_web_storage_text(NULL, text));
+	}
+	why = why_text(info, &since);
+	if (why != NULL) {
+		g_autofree gchar *when = since > 0 ? axis_web_format_time(since, "") : NULL;
+		g_autofree gchar *text = when != NULL ? g_strdup_printf("%s Since %s.", why, when) : g_strdup(why);
+
+		ADD(piece, axis_web_storage_text(g_strcmp0(info->state, "paused") == 0 ? "notice notice-warning" : "notice",
+			text));
+	}
+	if (listed > 0) {
+		g_autoptr(GString) counts = g_string_new(NULL);
+
+		g_string_append_printf(counts, "%" G_GINT64_FORMAT " done", info->done);
+		if (info->skipped > 0)
+			g_string_append_printf(counts, ", %" G_GINT64_FORMAT " skipped", info->skipped);
+		if (info->failed > 0)
+			g_string_append_printf(counts, ", %" G_GINT64_FORMAT " failed", info->failed);
+		if (info->asked > 0)
+			g_string_append_printf(counts, ", %" G_GINT64_FORMAT " in flight", info->asked);
+		g_string_append_printf(counts, ", %" G_GINT64_FORMAT " waiting", info->waiting);
+		ADD(piece, files_bar(info));
+		ADD(piece, axis_web_storage_text(NULL, counts->str));
+	}
+	if (info->done > 0) {
+		g_autofree gchar *saved = saved_text(info);
+		g_autofree gchar *text = g_strdup_printf("Saved so far: %s.", saved);
+
+		ADD(piece, axis_web_storage_text(NULL, text));
+	}
+	estimate = run_estimate(info, &capped);
+	if (estimate > 0) {
+		g_autofree gchar *size = size_text(estimate);
+		g_autofree gchar *text = g_strdup_printf("Estimated saving of %s: about %s.", capped ?
+			"the files within its caps" : "the whole run", size);
+
+		ADD(piece, axis_web_storage_text(NULL, text));
+	}
+	now = dash_now(run);
+	if (now != NULL)
+		ADD(piece, now);
+	{
+		AxisWebActionRow *row = axis_web_action_row_new(NULL);
+
+		axis_web_action_row_set_small(row);
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href, "Open run");
+		ADD(piece, axis_web_action_row_end(row));
+	}
+	return HTMX_NODE(piece);
 }
 
 static void
 dashboard_render(
 	AxisWebDashboard *board,
 	HtmxRequest      *request,
-	gpointer          figures,
+	gpointer          data,
 	gpointer          user_data
 ){
-	const AxisConversionRunInfo *info = figures;
-	g_autofree gchar *href = NULL;
-	g_autofree gchar *saved = NULL;
-	g_autofree gchar *text = NULL;
-	HtmxDiv *piece;
-	HtmxP *line;
-	gint64 listed;
+	const DashFigures *figures = data;
+	gint position = 0;
+	guint i;
 
-	if (info == NULL || !axis_web_request_is_admin(request))
+	/* The pages of the runs are an administrator's, and so is this. */
+	if (figures == NULL || figures->runs->len == 0 || !axis_web_request_is_admin(request))
 		return;
-	href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, info->id);
-	listed = info->waiting + info->asked + info->done + info->skipped + info->failed;
-	saved = size_text(g_strcmp0(info->outcome, "replace") == 0 ? info->done_before - info->done_after : 0);
-	text = g_strdup_printf("%s, %s with the conversion profile %s, version %d:%" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " files done, %s "
-		"saved.%s%s", g_strcmp0(info->state, "running") == 0 ? "Running" : "Paused",
-		g_strcmp0(info->outcome, "replace") == 0 ? "replacing originals" : "trials", info->profile_name,
-		info->revision_number, info->done, listed, saved, info->wait_text != NULL &&
-		g_strcmp0(info->state, "running") == 0 ? " Waiting: " : "", info->wait_text != NULL &&
-		g_strcmp0(info->state, "running") == 0 ? info->wait_text : "");
-	piece = htmx_div_new();
-	line = htmx_p_new();
-	{
-		g_autofree gchar *name = run_title(info->id);
-		g_autofree gchar *label = g_strdup_printf("%s (%s)", name, info->scope_text);
+	for (i = 0; i < figures->runs->len; i++)
+		axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_RUNS, position++, "/conversions/runs",
+			dash_run_new(g_ptr_array_index(figures->runs, i)));
+	if (figures->others > 0) {
+		g_autofree gchar *text = g_strdup_printf("and %" G_GINT64_FORMAT " more", figures->others);
+		HtmxP *line = htmx_p_new();
 
-		ADD(line, axis_web_browser_link(href, label));
+		htmx_element_add_class(HTMX_ELEMENT(line), "card-foot");
+		ADD(line, axis_web_browser_link("/conversions/runs", text));
+		axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_RUNS, position++, NULL, HTMX_NODE(line));
 	}
-	ADD(piece, line);
-	ADD(piece, axis_web_storage_text(NULL, text));
-	if (listed > 0)
-		ADD(piece, files_bar(info));
-	axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_NOW, 30, href, HTMX_NODE(piece));
-	/* A paused run is the attention source's to say, below. */
+	axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_RUNS, position, NULL,
+		axis_web_dashboard_as_of("As of", figures->taken_us));
+	/* A paused run is the attention source's to say too, below. */
 	(void)user_data;
 }
 
@@ -3703,22 +4001,33 @@ attention_source(
 	return TRUE;
 }
 
-static void
-dashboard_free(gpointer figures)
-{
-	axis_conversion_run_info_free(figures);
-}
-
 /* ── The module's part ──────────────────────────────────────────── */
 
 HtmxNode *
-axis_web_runs_card(void)
+axis_web_runs_card(GPtrArray *unfinished)
 {
 	HtmxNode *card = axis_web_storage_card("Conversion runs");
 	HtmxP *p = htmx_p_new();
+	guint i;
 
 	ADD(card, axis_web_storage_text("help", "To convert a whole library rather than one file: a conversion run lists "
 		"what would save the most first, keeps a series together, and works through the list one file at a time."));
+	if (unfinished != NULL && unfinished->len > 0) {
+		HtmxUl *list = htmx_ul_new();
+
+		ADD(card, axis_web_storage_text(NULL, "Not finished:"));
+		for (i = 0; i < unfinished->len; i++) {
+			const AxisConversionRunInfo *info = g_ptr_array_index(unfinished, i);
+			g_autofree gchar *href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, info->id);
+			g_autofree gchar *name = run_title(info->id);
+			g_autofree gchar *text = g_strdup_printf("%s: %s", name, info->scope_text);
+			HtmxLi *item = htmx_li_new();
+
+			ADD(item, axis_web_browser_link(href, text));
+			ADD(list, item);
+		}
+		ADD(card, list);
+	}
 	ADD(p, axis_web_browser_link("/conversions/runs", "Conversion runs"));
 	ADD(p, axis_web_storage_text(NULL, " "));
 	ADD(p, axis_web_browser_link("/conversions/runs/new", "Plan a conversion run"));
@@ -3731,8 +4040,9 @@ axis_web_runs_register(
 	AxisWebRuns *self,
 	AxisWeb     *web
 ){
-	axis_web_add_dashboard_part(web, dashboard_collect, dashboard_render, dashboard_free, self);
-	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_NOW);
+	/* No card is named for it: with no run there is no card, so none says
+	 * "Counting..." before the first reading. */
+	axis_web_add_dashboard_part_for_admins(web, dashboard_collect, dashboard_render, dashboard_free, self);
 	axis_web_add_attention_source(web, "the conversion runs", attention_source, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/conversions/runs", AXIS_WEB_ROUTE_ADMIN, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs", AXIS_WEB_ROUTE_ADMIN, handle_create, self);

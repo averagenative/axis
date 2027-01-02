@@ -1,6 +1,6 @@
 /*
  * axis-web-conversion-runs.h - the pages of the conversion runs, under
- * Media management -> Conversions, and their piece of the dashboard
+ * Media management -> Conversions, and their card on the dashboard
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Pages (administrators only; every POST needs the CSRF token):
@@ -45,7 +45,7 @@ typedef struct _AxisWebRuns AxisWebRuns;
 AxisWebRuns *
 axis_web_runs_new(AxisConversionRuns *runs);
 
-/* The routes and the dashboard's piece (from the conversions module's
+/* The routes and the dashboard's card (from the conversions module's
  * register_routes). */
 void
 axis_web_runs_register(
@@ -60,9 +60,11 @@ axis_web_runs_stop(AxisWebRuns *self);
 void
 axis_web_runs_free(AxisWebRuns *self);
 
-/* The Conversions page's card that leads to the runs. */
+/* The Conversions page's card that leads to the runs: each of @unfinished
+ * (nullable: AxisConversionRunInfo, as axis_conversion_runs_unfinished()
+ * gives them) by a link of its own. */
 HtmxNode *
-axis_web_runs_card(void);
+axis_web_runs_card(GPtrArray *unfinished);
 
 G_END_DECLS
 

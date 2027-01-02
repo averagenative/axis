@@ -34,6 +34,8 @@
  *               card is absent until one adds to it)
  *   Space       each volume, how full it is, and the collection
  *   Now         what is running
+ *   Runs        the conversion runs that are not finished, to administrators
+ *               (axis-web-conversion-runs.c); absent without one
  *   Attention   the head of the list of the page "Needs attention", drawn
  *               from the board that page and the bell are drawn from
  *               (axis-web-attention.c), for a user who can have a notice
@@ -103,7 +105,7 @@ struct _AxisWebDashboard
 
 /* The cards' headings, in the order of the slots. */
 static const gchar *const slot_titles[AXIS_WEB_DASHBOARD_SLOTS] = {
-	"Coming into the library", "Disk space", "Running now", "Space savings",
+	"Coming into the library", "Disk space", "Running now", "Conversion runs", "Space savings",
 	"Still needed before Axis can download"
 };
 
@@ -340,7 +342,7 @@ slot_card(
 	AxisWebDashboardSlot  slot
 ){
 	static const gchar *const ids[AXIS_WEB_DASHBOARD_SLOTS] = {
-		"dash-coming-in", "dash-space", "dash-now", "dash-savings", "dash-setup"
+		"dash-coming-in", "dash-space", "dash-now", "dash-runs", "dash-savings", "dash-setup"
 	};
 	GPtrArray *pieces = board->pieces[slot];
 	const gchar *href = NULL;
@@ -436,6 +438,9 @@ build_cards(
 	if (card != NULL)
 		add_owned(grid, card);
 	card = slot_card(board, AXIS_WEB_DASHBOARD_NOW);
+	if (card != NULL)
+		add_owned(grid, card);
+	card = slot_card(board, AXIS_WEB_DASHBOARD_RUNS);
 	if (card != NULL)
 		add_owned(grid, card);
 	/* What needs attention is the board's (axis-web-attention.c): the head of

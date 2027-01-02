@@ -162,6 +162,38 @@ You need:
     Axis refuses your tick and changes nothing, so reload the page and
     confirm again.
 
+## Find a run again, and what it converts
+
+While a run is not finished, the dashboard shows administrators the card
+**Conversion runs**. The card shows up to three runs: the running one first,
+then paused runs, runs that wait, and runs that you set up but did not
+start. When there are more, **and N more** opens the list of every run. For
+each run, the card shows the following:
+
+- The run's state. For a paused or waiting run, the card says why and, when
+  Axis knows it, since when.
+- What the run is set to do: the files it looks at, the conversion profile and
+  its version, and whether the run replaces originals or makes trials. Before
+  you start a run, the card says that you choose this at the start.
+- The limits that you set, such as its hours or a cap.
+- How many files are settled, done, waiting, skipped and failed.
+- The space saved so far, with the size before and after, and the estimated
+  saving.
+- The file that is being converted now, with its percent. With several files,
+  the card shows how many.
+
+To see everything that a run is set to do, select **Open run**, and then read
+the card **What this run converts, and how** on the run page. To pause,
+resume, cancel or start a run, use the run page: the dashboard has no buttons
+for that.
+
+The run page is also under **Library**, then **Conversion runs**. The
+**Conversions** page links to each run that is not finished.
+
+The figures are as of the time at the foot of the card. Axis reads them again
+at least once a minute. When every run is finished, the dashboard has no such
+card.
+
 ## Start from a disk that is filling up
 
 To convert only the files of one disk:
@@ -990,6 +1022,8 @@ is done or paused.
   replaced by a real encode on a generated clip, the claim, the last check
   and the placement of a kept file with a stand-in output, and runs on
   generated libraries. No kept file in a real library has been converted.
+- The dashboard's card **Conversion runs** has run in the tests only, as HTML.
+  It has not been looked at in a browser.
 - The progress bars have been checked in the tests as HTML. They have not
   been looked at in a browser in every theme. The speed and the time left
   are worked out from the percent the worker reports and the time the job

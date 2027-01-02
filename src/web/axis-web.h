@@ -385,13 +385,14 @@ axis_web_set_footer_notices(
  *   wanted titles (first, once the acquisition modules exist)
  * @AXIS_WEB_DASHBOARD_SPACE: the space on each volume and the collection
  * @AXIS_WEB_DASHBOARD_NOW: what is running
+ * @AXIS_WEB_DASHBOARD_RUNS: the conversion runs that are not finished
  * @AXIS_WEB_DASHBOARD_SAVINGS: what converting would save
  * @AXIS_WEB_DASHBOARD_SETUP: "Getting started": what is still needed to
  *   download anything; shown first, across the page
  *
  * The cards of the dashboard, in the order they are shown (Getting started
  * before all of them).  The card that lists what needs attention is the
- * shell's own and comes after Now: it is drawn from the board of
+ * shell's own and comes after Runs: it is drawn from the board of
  * web/axis-web-attention.h, which a module fills through an attention
  * source (axis_web_add_attention_source()), never through a dashboard part.
  * A card nothing was added to is not shown at all.
@@ -401,11 +402,12 @@ typedef enum
 	AXIS_WEB_DASHBOARD_COMING_IN,
 	AXIS_WEB_DASHBOARD_SPACE,
 	AXIS_WEB_DASHBOARD_NOW,
+	AXIS_WEB_DASHBOARD_RUNS,
 	AXIS_WEB_DASHBOARD_SAVINGS,
 	AXIS_WEB_DASHBOARD_SETUP
 } AxisWebDashboardSlot;
 
-#define AXIS_WEB_DASHBOARD_SLOTS 5
+#define AXIS_WEB_DASHBOARD_SLOTS 6
 
 /* The dashboard being built for one request. */
 typedef struct _AxisWebDashboard AxisWebDashboard;

@@ -327,6 +327,10 @@ dashboard is open; the bell does.
 
 Only administrators see this card.
 
+A conversion run that is not finished has a card of its own on the dashboard,
+**Conversion runs**, also when it needs nothing from you. See
+[Find a run again, and what it converts](10-convert-a-whole-library.md#find-a-run-again-and-what-it-converts).
+
 ## What can go wrong
 
 | What you see | What to do |
