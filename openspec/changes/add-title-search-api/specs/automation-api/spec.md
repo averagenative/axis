@@ -78,7 +78,7 @@ The API SHALL offer add_book, in the scope add, taking the stored title's number
 - **THEN** the first call adds it monitored and answers `added` true, and the second answers `added` false and adds nothing
 
 ### Requirement: A book that looks like another is refused
-add_book SHALL refuse a book that looks like the same book as another that Books has, or that is asked for or closed to requests, with 409 `looks-alike` and the other's stored title in `id`, and add nothing. Only a person decides that, on Axis's pages.
+add_book SHALL refuse a book that looks like the same book as another that Books has, or that is asked for or closed to requests, with 409 `looks-alike` and the other's stored title in `id`, and add nothing. Of two such books added at the same moment one SHALL be refused. Only a person decides that, on Axis's pages.
 
 #### Scenario: A book that looks like another
 - **WHEN** add_book is called for a book that looks like the same book as one Books has

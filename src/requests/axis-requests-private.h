@@ -119,8 +119,8 @@ axis_requests_setting_int(
 AxisRequestWindow
 axis_requests_window(AxisRequests *self);
 
-/* Orders the automatic approvals of books, so that of two works that look
- * like the same book the second approval sees the first.  A transaction
+/* Orders the automatic approvals of books, and the books that the API adds,
+ * so that of two works that look like the same book the second sees the first.  A transaction
  * advisory lock, taken after the title's, the person's and the portal's. */
 gboolean
 axis_requests_lock_books(

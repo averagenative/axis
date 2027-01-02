@@ -759,7 +759,9 @@ typedef struct
 /*
  * The transaction of a book decided elsewhere, under the title's lock: as an
  * approval of a request for it, with nothing that a person was shown, so a
- * book that looks like another is refused and the other is named.
+ * book that looks like another is refused and the other is named.  Two books
+ * that look alike have a title each, so the lock of the books is taken too:
+ * the second of two added at once sees the first.
  */
 static gboolean
 decided_book_body(
@@ -786,6 +788,7 @@ decided_book_body(
 	gint64 profile_id = 0;
 
 	if (!axis_requests_lock_title(conn, decided->title_id, error) ||
+	    !axis_requests_lock_books(conn, error) ||
 	    !axis_db_conn_exec(conn, "SELECT (SELECT id FROM book WHERE title_id = $1::bigint),"
 	        " EXISTS (SELECT 1 FROM request_closed_title WHERE title_id = $1::bigint)", 1, params, &result, error))
 		return FALSE;
