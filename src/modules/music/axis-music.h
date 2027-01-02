@@ -1715,7 +1715,9 @@ axis_music_folders(
  * @title_id: the album (a stored title of the kind album)
  * @profile_id: its format profile, 0 for the default one
  * @root_id: its Music folder, 0 for none yet
- * @how: "by_hand" (%NULL), "artist_list", "follow", "request"
+ * @how: "by_hand" (%NULL), "artist_list", "follow", "request" (a client of
+ *   the API, which hands over what people asked it for; the album's page and
+ *   history say "through the API")
  * @follow_id: the follow that adds it (stage 5), 0 for none
  */
 typedef struct

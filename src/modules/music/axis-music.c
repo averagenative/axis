@@ -2275,7 +2275,7 @@ add_on(
 		goto failed;
 	text = g_strcmp0(how, "artist_list") == 0 ? "Added from the artist's list, to get the whole album." :
 		g_strcmp0(how, "follow") == 0 ? "Added by the follow of its artist, to get the whole album." :
-		g_strcmp0(how, "request") == 0 ? "Added by a request, to get the whole album." :
+		g_strcmp0(how, "request") == 0 ? "Added through the API, to get the whole album." :
 		g_strcmp0(how, "import_folder") == 0 ? "Added by the import folder, with the songs put into it. Its switch is "
 		"off: Axis does not look for the songs it lacks until you turn it on." :
 		"Added by hand, to get the whole album.";

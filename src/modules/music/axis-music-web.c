@@ -2108,7 +2108,7 @@ album_done(
 	{
 		const gchar *how = g_strcmp0(work->facts->added_how, "artist_list") == 0 ? "from the artist's list" :
 			g_strcmp0(work->facts->added_how, "follow") == 0 ? "by a follow" :
-			g_strcmp0(work->facts->added_how, "request") == 0 ? "by a request" :
+			g_strcmp0(work->facts->added_how, "request") == 0 ? "through the API" :
 			g_strcmp0(work->facts->added_how, "song") == 0 ? "for a song" : "by hand";
 		g_autofree gchar *text = work->facts->added_by != NULL ? g_strdup_printf("%s, %s, by %s", added, how,
 			work->facts->added_by) : g_strdup_printf("%s, %s", added, how);
