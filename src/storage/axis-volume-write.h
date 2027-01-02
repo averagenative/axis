@@ -1470,7 +1470,10 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVolumeSurvey, axis_volume_survey_free)
  *
  * The second half: removes the files of @survey and nothing else, each by its
  * name in the directory the survey holds open, and only while that name leads
- * to the very file the survey saw (device, inode, size); then the folders,
+ * to the very file the survey saw (device, inode, size), and the names of the
+ * folders above it, up to @survey's own, to the very folders it holds (one that
+ * was moved away since keeps what is in it; only a move between that look and
+ * the one removal after it is not seen); then the folders,
  * deepest first, each by one rmdir, which the system refuses for a folder that
  * holds anything.  So what came into the folder after the survey stays, and
  * the folder with it.  A name that went meanwhile is passed over.

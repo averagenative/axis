@@ -83,15 +83,15 @@ Axis asked it to remove the torrent.
 Axis accounts for these files:
 
 - The songs that the import filed, while the library still has each of them
-  where the import put it.
+  where the import put it, with the size that it had then.
 - Small files of these kinds, each 20 MiB at most:
   - Pictures: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp`, `.tif` and
     `.tiff`
   - Notes, logs, lists and checksums: `.nfo`, `.txt`, `.log`, `.cue`, `.m3u`,
     `.m3u8`, `.sfv`, `.md5`, `.accurip`, `.ffp`, `.lrc` and `.url`
   - Usenet's own files: `.par2` and `.nzb`
-  - What a desktop leaves: a Mac's `._` files and `.DS_Store`, `Thumbs.db` and
-    `desktop.ini`
+- What a desktop leaves: a Mac's `._` files, `.DS_Store` and `desktop.ini`, each
+  64 KiB at most, and `Thumbs.db`, 1 MiB at most.
 
 These small files are deleted with the folder. They don't go to the recycle
 folder.
@@ -103,9 +103,13 @@ Axis leaves the folder where it is when one of these is true:
   the list, or a link. A download that fills in only the missing songs of an
   album keeps its folder for this reason: the songs that the album already had
   are still in it.
-- It holds a file of the kinds in the list that is larger than 20 MiB.
+- It holds a file of the kinds in the list that is larger than the list allows.
 - A song that the import filed is no longer in the library where the import
-  put it, or was written again there since, as **Fix tags** does.
+  put it, was written again there since, as **Fix tags** does, or has another
+  size now.
+- Axis copied a song, or wrote it with its tags, and the disk reported an error
+  when Axis saved the library's folder. The copy may then not be safe on the
+  disk, so the song doesn't count as filed.
 - Its name isn't the download's name. A number that SABnzbd adds at the end,
   and differences in punctuation or capital letters, don't matter. If a sorting
   rule in SABnzbd names the folders, every album's folder stays. So does a
@@ -122,7 +126,9 @@ Axis leaves the folder where it is when one of these is true:
 When a file or a folder in it can't be read, or the library can't be looked
 at, the folder waits, and Axis tries again every hour. If something
 arrives in the folder while Axis deletes it, what arrived stays, and so does
-the folder.
+the folder. If you move the folder, or a folder in it, somewhere else while
+Axis deletes it, Axis stops, and what is still in the folder that you moved
+stays.
 
 The import's page says in **Folder at the download client** (for a torrent,
 **Files left at the download client**) why a folder stays or waits, and names

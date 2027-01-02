@@ -1223,7 +1223,8 @@ test_remove_surveyed(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&where, g_free);
 	g_clear_pointer(&survey, axis_volume_survey_free);
 
-	/* A folder in it swapped for another, empty one: left. */
+	/* A folder in it swapped for another, empty one: left, and so is what is
+	 * in the one that was moved away. */
 	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
 	g_assert_no_error(error);
 	{
@@ -1236,6 +1237,29 @@ test_remove_surveyed(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
 		g_assert_cmpstr(where, ==, "Scans");
 		g_assert_true(g_file_test(below, G_FILE_TEST_IS_DIR));
+		g_assert_cmpuint(removed, ==, 0);
+		g_free(late);
+		late = g_build_filename(aside, "late.jpg", NULL);
+		g_assert_true(g_file_test(late, G_FILE_TEST_IS_REGULAR));
+	}
+	g_clear_pointer(&where, g_free);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* The folder itself moved away: the same. */
+	axis_test_storage_write(second, "two");
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *rescued = g_build_filename(fx->disk, "Downloads", "rescued", NULL);
+
+		g_assert_cmpint(g_rename(job, rescued), ==, 0);
+		g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+		g_assert_cmpuint(removed, ==, 0);
+		g_assert_cmpstr(where, ==, "");
+		g_assert_cmpint(g_rename(rescued, job), ==, 0);
+		g_assert_true(g_file_test(second, G_FILE_TEST_IS_REGULAR));
 	}
 	g_clear_pointer(&where, g_free);
 	g_clear_pointer(&survey, axis_volume_survey_free);

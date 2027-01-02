@@ -957,11 +957,8 @@ static const gchar *const album_leftover_extensions[] = {
 	NULL
 };
 
-/* What a desktop leaves (a Mac's "._" files too). */
-static const gchar *const album_leftover_names[] = { ".ds_store", "thumbs.db", "desktop.ini", NULL };
-
-gboolean
-axis_import_album_leftover(
+guint64
+axis_import_album_leftover_max(
 	const gchar *name,
 	gsize        length
 ){
@@ -969,14 +966,17 @@ axis_import_album_leftover(
 	g_autofree gchar *lower = NULL;
 
 	if (name == NULL || length == 0 || memchr(name, '\0', length) != NULL)
-		return FALSE;
+		return 0;
+	/* What a desktop leaves: first, for "._cover.jpg" is a Mac's. */
 	if (length > 2 && name[0] == '.' && name[1] == '_')
-		return TRUE;
+		return AXIS_IMPORT_ALBUM_LITTER_MAX_BYTES;
 	lower = lower_ascii(name, length);
-	if (in_list(lower, album_leftover_names))
-		return TRUE;
+	if (strcmp(lower, ".ds_store") == 0 || strcmp(lower, "desktop.ini") == 0)
+		return AXIS_IMPORT_ALBUM_LITTER_MAX_BYTES;
+	if (strcmp(lower, "thumbs.db") == 0)
+		return AXIS_IMPORT_ALBUM_THUMBS_MAX_BYTES;
 	ext = axis_import_extension(name, length);
-	return in_list(ext, album_leftover_extensions);
+	return in_list(ext, album_leftover_extensions) ? AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES : 0;
 }
 
 static const gchar *const video_extensions[] = {

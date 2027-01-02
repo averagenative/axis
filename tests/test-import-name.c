@@ -517,14 +517,23 @@ test_album_leftovers(void)
 
 	for (i = 0; i < G_N_ELEMENTS(goes); i++) {
 		g_test_message("%s", goes[i]);
-		g_assert_true(axis_import_album_leftover(goes[i], strlen(goes[i])));
+		g_assert_cmpuint(axis_import_album_leftover_max(goes[i], strlen(goes[i])), >, 0);
 	}
 	for (i = 0; i < G_N_ELEMENTS(keeps); i++) {
 		g_test_message("%s", keeps[i]);
-		g_assert_false(axis_import_album_leftover(keeps[i], strlen(keeps[i])));
+		g_assert_cmpuint(axis_import_album_leftover_max(keeps[i], strlen(keeps[i])), ==, 0);
 	}
-	g_assert_false(axis_import_album_leftover(NULL, 0));
-	g_assert_false(axis_import_album_leftover("a\0.jpg", 6));
+	g_assert_cmpuint(axis_import_album_leftover_max(NULL, 0), ==, 0);
+	g_assert_cmpuint(axis_import_album_leftover_max("a\0.jpg", 6), ==, 0);
+
+	/* What goes by its name alone goes only while it is small, whatever kind
+	 * its last extension says. */
+	g_assert_cmpuint(axis_import_album_leftover_max("cover.jpg", 9), ==, 20 * 1024 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("._cover.jpg", 11), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("._Bonus disc.rar", 16), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max(".DS_Store", 9), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("Desktop.ini", 11), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("Thumbs.db", 9), ==, 1024 * 1024);
 }
 
 #define IS_PROGRAM(name) axis_import_is_program((name), strlen(name))

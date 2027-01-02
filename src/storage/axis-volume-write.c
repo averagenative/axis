@@ -3323,6 +3323,38 @@ axis_volume_write_survey_folder(
 	return survey;
 }
 
+/* Whether the directory @index still has its name in the one it is in, and so
+ * each one above it up to the folder surveyed: *@moved is the first that does
+ * not.  %FALSE with @error for a name that cannot be looked at. */
+static gboolean
+survey_in_place(
+	const AxisVolumeSurvey  *survey,
+	guint                    index,
+	const SurveyDir        **moved,
+	GError                 **error
+){
+	gint i;
+
+	*moved = NULL;
+	for (i = (gint)index; i >= 0; i = g_array_index(survey->dirs, SurveyDir, i).above) {
+		const SurveyDir *dir = &g_array_index(survey->dirs, SurveyDir, i);
+		const gint at = dir->above >= 0 ? g_array_index(survey->dirs, SurveyDir, dir->above).fd : survey->parent;
+		struct stat st;
+
+		if (!look(at, dir->name, &st)) {
+			if (errno != ENOENT)
+				return system_error(error, errno, "Cannot look at a folder of the download");
+			*moved = dir;
+			return TRUE;
+		}
+		if (!S_ISDIR(st.st_mode) || st.st_dev != dir->dev || st.st_ino != dir->ino) {
+			*moved = dir;
+			return TRUE;
+		}
+	}
+	return TRUE;
+}
+
 gboolean
 axis_volume_write_remove_surveyed(
 	AxisVolumeGuard          *guard,
@@ -3344,6 +3376,7 @@ axis_volume_write_remove_surveyed(
 	for (i = 0; i < survey->files->len; i++) {
 		const SurveyFile *file = &g_array_index(survey->files, SurveyFile, i);
 		const SurveyDir *dir = &g_array_index(survey->dirs, SurveyDir, file->dir);
+		const SurveyDir *moved = NULL;
 
 		if (i > 0 && i % FOLDER_PROOF_EVERY == 0 && !proven(guard, error))
 			return FALSE;
@@ -3356,6 +3389,13 @@ axis_volume_write_remove_surveyed(
 		}
 		if (!S_ISREG(st.st_mode) || st.st_dev != file->dev || st.st_ino != file->ino || st.st_size != file->size) {
 			*where = beneath(dir->path, file->name);
+			return TRUE;
+		}
+		/* (The descriptor leads to the folder wherever a person moved it.) */
+		if (!survey_in_place(survey, file->dir, &moved, error))
+			return FALSE;
+		if (moved != NULL) {
+			*where = g_strdup(moved->path);
 			return TRUE;
 		}
 		if (unlinkat(dir->fd, file->name, 0) != 0) {

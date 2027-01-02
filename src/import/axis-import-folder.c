@@ -1364,7 +1364,8 @@ int_at(
  *  - a song the import filed, at its place, with the inode and the size the
  *    import recorded, while the library has it where it was filed;
  *  - a file of a few harmless kinds, of AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES at
- *    most (axis_import_album_leftover(), the one table of them);
+ *    most, and far less for what a desktop leaves
+ *    (axis_import_album_leftover_max(), the one table of them);
  *  - a folder that holds only such files.
  *
  * Anything else (a song that was not taken, a file with no extension or one
@@ -1378,8 +1379,9 @@ int_at(
 /*
  * Whether the library has a file at the place the import recorded for it:
  * in the folder @dest_dir of the root at @root_path of @volume, the name
- * @dest_name (each as stored), a regular file with the inode @dest_inode,
- * reached without a link or another filesystem.  1 yes; 0 no; -1 no such
+ * @dest_name (each as stored), a regular file with the inode @dest_inode and
+ * the size @size (one written over in place keeps its inode), reached without
+ * a link or another filesystem.  1 yes; 0 no; -1 no such
  * place was recorded; -3 it cannot be looked at now: the volume is away, or a
  * folder or the file cannot be opened or read, if only this once.
  */
@@ -1390,7 +1392,8 @@ library_file_there(
 	const gchar *root_path,
 	const gchar *dest_dir,
 	const gchar *dest_name,
-	gint64       dest_inode
+	gint64       dest_inode,
+	gint64       size
 ){
 	g_autoptr(AxisVolumeGuard) reader = NULL;
 	g_autoptr(GError) local = NULL;
@@ -1438,7 +1441,8 @@ library_file_there(
 	if (fstatat(current, name_bytes->str, &st, AT_SYMLINK_NOFOLLOW) != 0)
 		result = errno == ENOENT || errno == ENOTDIR ? 0 : -3;
 	else
-		result = S_ISREG(st.st_mode) && (guint64)st.st_ino == (guint64)dest_inode && (guint64)st.st_dev == dev ? 1 : 0;
+		result = S_ISREG(st.st_mode) && (guint64)st.st_ino == (guint64)dest_inode && (gint64)st.st_size == size &&
+			(guint64)st.st_dev == dev ? 1 : 0;
 	close(current);
 	return result;
 }
@@ -1612,6 +1616,8 @@ G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Album, album_clear)
  * album then no longer wanted, keeps its role on its row.  After a move a filed
  * song is not in the download any more, and a file at its place is another (or
  * the one that a move across volumes kept, which may be the one copy left).
+ * Nor is a song filed whose download's file is recorded as kept, in any mode:
+ * its copy in the library is not known to be on the disk.
  */
 static gboolean
 album_read(
@@ -1627,8 +1633,9 @@ album_read(
 	album->songs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool, "SELECT f.path, f.inode, f.size, CASE WHEN i.mode IN ('move', 'move_copy') THEN"
-	        " coalesce(f.source_state IN ('moved', 'deleted', 'gone'), false) ELSE f.library_file_id IS NOT NULL END,"
-	        " f.source_state, f.dest_dir, f.dest_name, f.dest_inode, r.volume_id, r.rel_path"
+	        " coalesce(f.source_state IN ('moved', 'deleted', 'gone'), false) ELSE f.library_file_id IS NOT NULL"
+	        " AND coalesce(f.source_state, '') <> 'kept' END, f.source_state, f.dest_dir, f.dest_name, f.dest_inode,"
+	        " r.volume_id, r.rel_path, coalesce(f.dest_size, f.size)"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id LEFT JOIN library_root r ON r.id = i.root_id"
 	        " WHERE f.import_id = $1::bigint AND f.accepted AND f.role = 'track' ORDER BY f.position", 1, params,
 	        &album->rows, error))
@@ -1672,7 +1679,7 @@ album_in_library(
 		if (g_strcmp0(axis_db_result_get_text(album->rows, i, 3), "t") != 0)
 			continue;
 		there = library_file_there(self, int_at(album->rows, i, 8), axis_db_result_get_text(album->rows, i, 9), folder,
-			name, inode);
+			name, inode, int_at(album->rows, i, 10));
 		if (there == -3) {
 			*why = g_strdup("the library cannot be looked at, to see that the songs the import filed are in place.");
 			return -3;
@@ -1711,7 +1718,7 @@ album_accounts(
 	g_autofree gchar *size = NULL;
 	const AlbumSong *song;
 	gboolean same;
-	gboolean listed = axis_import_album_leftover(name, strlen(name));
+	const guint64 most = axis_import_album_leftover_max(name, strlen(name));
 
 	axis_library_name_encode(stored, path, strlen(path));
 	shown = axis_library_name_display(stored->str);
@@ -1727,13 +1734,13 @@ album_accounts(
 		album->seen++;
 		return TRUE;
 	}
-	if (listed && (guint64)st->st_size <= AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES)
+	if (most > 0 && (guint64)st->st_size <= most)
 		return TRUE;
 	size = axis_size_format((guint64)st->st_size);
 	if (same && !song->taken_out)
 		album->refused = g_strdup_printf("it holds a song that the library does not have from this import (%s, %s), and "
 			"Axis deletes no folder with such a song in it", shown, size);
-	else if (listed)
+	else if (most == AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES)
 		album->refused = g_strdup_printf("it holds a file larger than 20 MiB that the import did not take (%s, %s), and "
 			"Axis deletes no album's folder with such a file in it", shown, size);
 	else if (axis_import_audio_extension(name, strlen(name)))
