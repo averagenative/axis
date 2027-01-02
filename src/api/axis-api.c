@@ -31,6 +31,8 @@ struct _AxisApi
 	AxisLoginThrottle  *by_address;	/* wrong tokens, per client address */
 	GHashTable         *budget;	/* gint64* token -> gint64* when its budget is whole (main loop) */
 	GHashTable         *acts;	/* the same, for its acting calls */
+	AxisApiSearches    *searches;	/* title searches of the last minute (main loop) */
+	gint                waiting;	/* (atomic) calls that wait for MusicBrainz */
 	AxisApiServingFunc  serving;
 	gpointer            serving_data;
 	gint64              time_offset_us;
@@ -56,6 +58,8 @@ struct _AxisApiCall
 	gint64                  use;	/* its row of api_token_use; 0: a call that reads */
 	guint                   titles_added;	/* what the row says when the call ends */
 	guint                   searches;
+	gint64                  searched_us;	/* when it was counted as a title search; 0: it was not */
+	gboolean                asked_provider;
 	gboolean                counts_open;	/* what was added is not known: the row keeps what was taken */
 	/* The answer. */
 	guint                   status;
@@ -234,6 +238,19 @@ budget_take(
 		return next - now - tolerance;
 	*whole = next + interval;
 	return 0;
+}
+
+/* Gives back what budget_take() just took from @key. */
+static void
+budget_give_back(
+	GHashTable *budget,
+	gint        a_minute,
+	gint64      key
+){
+	gint64 *whole = g_hash_table_lookup(budget, &key);
+
+	if (whole != NULL)
+		*whole -= MINUTE_US / a_minute;
 }
 
 /* ── The gate ───────────────────────────────────────────────────── */
@@ -514,8 +531,25 @@ api_gate(
 			htmx_context_set_response(context, busy());
 			return;
 		}
+		/* 9. A title search takes from the searches' budget as well, last, so
+		 * that only a call that is made counts; what it refuses costs the
+		 * token's calls nothing. */
+		if (op->handler == axis_api_op_search_titles) {
+			gboolean all = FALSE;
+
+			wait = axis_api_searches_take(self->searches, info.id, now, &all);
+			if (wait > 0) {
+				budget_give_back(self->budget, AXIS_API_TOKEN_CALLS_A_MINUTE, info.id);
+				axis_api_token_info_clear(&info);
+				htmx_context_set_response(context, refusal_full(429, "token-limit", all ? "Too many title searches "
+					"through the API at the moment; wait." : "Too many title searches with this token; wait.", NULL,
+					wait_seconds(wait)));
+				return;
+			}
+		}
 
 		call = g_new0(AxisApiCall, 1);
+		call->searched_us = op->handler == axis_api_op_search_titles ? now : 0;
 		call->api = self;
 		call->op = op;
 		call->input = g_steal_pointer(&input);
@@ -558,6 +592,9 @@ call_finished(gpointer user_data)
 	AxisApi *self = call->api;
 	HtmxResponse *response;
 
+	/* A search answered from what Axis holds asked nobody. */
+	if (call->searched_us != 0 && !call->asked_provider)
+		axis_api_searches_give_back(self->searches, call->token.id, call->searched_us);
 	if (call->deferred != NULL) {
 		g_autofree gchar *body = call->document != NULL ? g_strdup(call->document) : node_text(call->answer);
 
@@ -853,6 +890,27 @@ axis_api_call_set_target(
 }
 
 void
+axis_api_call_asked_provider(AxisApiCall *call)
+{
+	call->asked_provider = TRUE;
+}
+
+gboolean
+axis_api_call_may_wait(AxisApiCall *call)
+{
+	if (g_atomic_int_add(&call->api->waiting, 1) < AXIS_API_MAX_WAITING)
+		return TRUE;
+	g_atomic_int_add(&call->api->waiting, -1);
+	return FALSE;
+}
+
+void
+axis_api_call_waited(AxisApiCall *call)
+{
+	g_atomic_int_add(&call->api->waiting, -1);
+}
+
+void
 axis_api_call_answer(
 	AxisApiCall *call,
 	JsonNode    *node
@@ -1003,6 +1061,7 @@ axis_api_new(const AxisApiEngine *engine)
 		THROTTLE_FORGET_US, THROTTLE_MAX_KEYS);
 	self->budget = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
 	self->acts = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	self->searches = axis_api_searches_new();
 	self->threads = g_thread_pool_new(work_thread, self, AXIS_API_THREADS, FALSE, NULL);
 	return self;
 }
@@ -1101,6 +1160,7 @@ axis_api_free(AxisApi *self)
 	axis_login_throttle_free(self->by_address);
 	g_hash_table_unref(self->budget);
 	g_hash_table_unref(self->acts);
+	axis_api_searches_free(self->searches);
 	g_free(self);
 }
 

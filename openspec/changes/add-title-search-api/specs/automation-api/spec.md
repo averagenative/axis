@@ -26,6 +26,25 @@ The API SHALL offer search_titles, in the scope read, taking one `kind`, a `quer
 - **WHEN** search_titles is called with a query that holds nothing to look for
 - **THEN** it is refused with 400 `invalid` naming `query`, and no provider is asked
 
+### Requirement: Title searches have a budget of a minute
+search_titles SHALL be held to the budget of title searches that ask the details provider: in any 60 seconds at most 30 for a token and 60 for all tokens together, kept in memory. A call beyond it SHALL be refused with 429 `token-limit` and `wait`, SHALL ask no provider, and SHALL give back what it took of the token's calls. A search answered from what Axis holds, and one that joins an ask under way, SHALL be given back when it ends. What an album search asks MusicBrainz SHALL go after everything else that Axis asks it, the Music module's own work in the background included. At most two album searches SHALL wait for MusicBrainz at once, each for at most 1.5 seconds, and any other SHALL be answered with `stale` true at once.
+
+#### Scenario: The thirty-first search of a minute
+- **WHEN** a token has made 30 searches that asked the provider in the last 60 seconds and calls search_titles again
+- **THEN** it is refused with 429 `token-limit` and `wait`, and no provider is asked
+
+#### Scenario: A search answered from what Axis holds
+- **WHEN** a token repeats a search that Axis asked a minute ago
+- **THEN** it is answered from what was saved, and does not count in the budget
+
+#### Scenario: Music works in the background
+- **WHEN** a look-up of the Music module waits for its turn at MusicBrainz and a client searches for an album
+- **THEN** the look-up of the Music module is sent first
+
+#### Scenario: Album searches wait for MusicBrainz
+- **WHEN** four album searches are made while MusicBrainz does not answer, and another token calls list_request_kinds
+- **THEN** two of the searches are answered with `stale` true at once, and list_request_kinds is answered without waiting for them
+
 ### Requirement: What a title found says
 Each title that search_titles or get_title answers SHALL have its stored number, kind, provider and that provider's number, for a movie or a series its TMDb number, its name, year, an overview of at most 300 characters, a poster address at the provider's own image host or null, its state (an open list: `absent`, `closed`, `declined`, `requested`, `wanted`, `downloading`, `partly_available`, `available`), for a book its authors, for an album its artist credit, and its page when Axis has it.
 

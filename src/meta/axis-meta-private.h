@@ -121,6 +121,7 @@ struct _AxisMeta
 	GHashTable    *asks;		/* (lock) */
 	GCond          asked;		/* (lock) a round of one ended */
 	GThreadPool   *ask_threads;	/* (lock) %NULL once stopped */
+	GThreadPool   *ask_last_threads;	/* (lock) the same, of the asks that go last */
 };
 
 /* The asks (axis-meta-music-ask.c): made with the layer; ended, with their
@@ -197,6 +198,7 @@ typedef struct
 	/* A person waits for the answer (axis_meta_ask_partly() with a wait):
 	 * set before it is queued, read by its thread only. */
 	gboolean               first;
+	gboolean               last;		/* AxisMetaFetch's */
 	/* How it went, for axis_meta_ask_here() (AxisMetaFetch's of the same
 	 * names): written by the thread that ran it. */
 	guint                  requests;
@@ -275,6 +277,10 @@ struct _AxisMetaFetch
 	/* A person waits for this request: its token goes before the
 	 * background's (axis_meta_limiter_acquire_first()). */
 	gboolean               first;
+	/* Its token goes after everybody's, the background's too
+	 * (axis_meta_limiter_acquire_alone_last()); only at a provider that is
+	 * sent one request at a time. */
+	gboolean               last;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -331,7 +337,8 @@ axis_meta_ask_now(
 
 /* Runs @pending here and now for a person who waits for it, storing what it
  * gets: before the background's requests, its turn waited for at most
- * AXIS_META_MUSIC_PERSON_WAIT_MS, until @cancellable is cancelled.  What the
+ * AXIS_META_MUSIC_PERSON_WAIT_MS, until @cancellable is cancelled; with
+ * @read's .last, after them, its turn waited for as long as theirs.  What the
  * answer left out as axis_meta_ask_partly(), and how it went into @read
  * (its requests, busy and unconnected). */
 gboolean

@@ -1,5 +1,6 @@
 /*
- * axis-api-limits.c - what an API token may add and search for in 24 hours
+ * axis-api-limits.c - what an API token may add and search for in 24 hours,
+ * and the title searches of a minute
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
@@ -7,21 +8,22 @@
 
 #include "db/axis-db-conn.h"
 
-#define DAY_S (G_GINT64_CONSTANT(24) * 3600)
+#define DAY_S     (G_GINT64_CONSTANT(24) * 3600)
+#define MINUTE_US (G_GINT64_CONSTANT(60) * G_USEC_PER_SEC)
 
 #define ADDS_LABEL     "Titles one API token may add in 24 hours"
 #define SEARCHES_LABEL "Searches one API token may start in 24 hours"
 
 static const AxisSettingInfo settings_table[] = {
 	{ AXIS_API_SETTING_ADDS_A_DAY, AXIS_SETTING_INTEGER, ADDS_LABEL,
-	  "How many movies and series a token with the scope \"Read and add titles\" may add in any 24 hours. Beyond it "
-	  "the API refuses to add another until the oldest is 24 hours old. It bounds what a script in a loop, or a "
+	  "How many movies, series, books and albums a token with the scope \"Read and add titles\" may add in any 24 "
+	  "hours. Beyond it the API refuses to add another until the oldest is 24 hours old. It bounds what a script in a loop, or a "
 	  "token in the wrong hands, can fetch to your disks. A title that Axis has already does not count. 0: no title "
 	  "can be added through the API.", 0, G_STRINGIFY(AXIS_API_ADDS_A_DAY), 0, AXIS_API_A_DAY_MAX, 0, 0, NULL },
 	{ AXIS_API_SETTING_SEARCHES_A_DAY, AXIS_SETTING_INTEGER, SEARCHES_LABEL,
-	  "How many searches of your indexers the titles that a token adds may start in any 24 hours: a movie starts one, "
-	  "and a series one for each season. Beyond it the API refuses to add what would start more. 0: nothing that "
-	  "starts a search can be added through the API.", 0, G_STRINGIFY(AXIS_API_SEARCHES_A_DAY), 0, AXIS_API_A_DAY_MAX,
+	  "How many searches of your indexers the titles that a token adds may start in any 24 hours: a movie, a book or "
+	  "an album starts one, and a series one for each season. Beyond it the API refuses to add what would start "
+	  "more. 0: nothing that starts a search can be added through the API.", 0, G_STRINGIFY(AXIS_API_SEARCHES_A_DAY), 0, AXIS_API_A_DAY_MAX,
 	  0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
@@ -158,4 +160,95 @@ axis_api_room_message(const AxisApiRoom *room)
 			"(Settings, API) allows, which is %" G_GINT64_FORMAT ". Name fewer seasons.", label, room->most);
 	return g_strdup_printf("Nothing was added: this token has reached the setting \"%s\" (Settings, API), which is %"
 		G_GINT64_FORMAT ". Call again after the wait given.", label, room->most);
+}
+
+/* ── The title searches of a minute ─────────────────────────────── */
+
+typedef struct
+{
+	gint64 token_id;
+	gint64 when;	/* monotonic */
+} Search;
+
+/* (At most %AXIS_API_SEARCHES_A_MINUTE of them: no more are counted.) */
+struct _AxisApiSearches
+{
+	GQueue counted;	/* Search *, the oldest first */
+};
+
+AxisApiSearches *
+axis_api_searches_new(void)
+{
+	AxisApiSearches *self = g_new0(AxisApiSearches, 1);
+
+	g_queue_init(&self->counted);
+	return self;
+}
+
+void
+axis_api_searches_free(AxisApiSearches *self)
+{
+	if (self == NULL)
+		return;
+	g_queue_clear_full(&self->counted, g_free);
+	g_free(self);
+}
+
+gint64
+axis_api_searches_take(
+	AxisApiSearches *self,
+	gint64           token_id,
+	gint64           now,
+	gboolean        *all
+){
+	const Search *oldest;
+	const Search *own = NULL;
+	Search *search;
+	GList *link;
+	guint n = 0;
+	gint64 own_wait = 0;
+	gint64 all_wait = 0;
+
+	while ((oldest = g_queue_peek_head(&self->counted)) != NULL && now - oldest->when >= MINUTE_US)
+		g_free(g_queue_pop_head(&self->counted));
+	for (link = self->counted.head; link != NULL; link = link->next) {
+		const Search *one = link->data;
+
+		if (one->token_id != token_id)
+			continue;
+		if (own == NULL)
+			own = one;
+		n++;
+	}
+	if (n >= AXIS_API_TOKEN_SEARCHES_A_MINUTE)
+		own_wait = own->when + MINUTE_US - now;
+	if (g_queue_get_length(&self->counted) >= AXIS_API_SEARCHES_A_MINUTE)
+		all_wait = oldest->when + MINUTE_US - now;
+	*all = all_wait > own_wait;
+	if (own_wait > 0 || all_wait > 0)
+		return MAX(own_wait, all_wait);
+	search = g_new0(Search, 1);
+	search->token_id = token_id;
+	search->when = now;
+	g_queue_push_tail(&self->counted, search);
+	return 0;
+}
+
+void
+axis_api_searches_give_back(
+	AxisApiSearches *self,
+	gint64           token_id,
+	gint64           when
+){
+	GList *link;
+
+	for (link = self->counted.tail; link != NULL; link = link->prev) {
+		const Search *one = link->data;
+
+		if (one->token_id == token_id && one->when == when) {
+			g_free(link->data);
+			g_queue_delete_link(&self->counted, link);
+			return;
+		}
+	}
 }

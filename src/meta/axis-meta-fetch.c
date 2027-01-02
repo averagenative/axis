@@ -255,7 +255,10 @@ take_token(
 		return FALSE;
 	}
 	apply_rate(fetch->meta, fetch->provider);
-	if (alone)
+	if (alone && fetch->last)
+		result = axis_meta_limiter_acquire_alone_last(fetch->provider->limiter, fetch->deadline_us,
+			fetch->cancellable, &until);
+	else if (alone)
 		result = axis_meta_limiter_acquire_alone(fetch->provider->limiter, fetch->first, fetch->deadline_us,
 			fetch->free_by_us, fetch->cancellable, &until);
 	else
@@ -1502,6 +1505,7 @@ run_ask(
 	fetch.deadline_us = g_get_monotonic_time() + (gint64)budget_ms * 1000;
 	fetch.found_total = -1;
 	fetch.first = pending->first;
+	fetch.last = pending->last;
 	ok = ask_with(self, &fetch, pending, error);
 	if (ok && fetch.partly > 0) {
 		pending->partly = fetch.partly;
@@ -1819,8 +1823,10 @@ axis_meta_ask_here(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "the daemon is stopping");
 		return FALSE;
 	}
-	pending->first = TRUE;
-	ok = run(self, pending, cancellable != NULL ? cancellable : self->cancel, AXIS_META_MUSIC_PERSON_WAIT_MS, error);
+	pending->first = !read->last;
+	pending->last = read->last;
+	ok = run(self, pending, cancellable != NULL ? cancellable : self->cancel, read->last ? background_ms(self) :
+		AXIS_META_MUSIC_PERSON_WAIT_MS, error);
 	if (ok) {
 		*partly = pending->partly;
 		*partly_why = g_steal_pointer(&pending->partly_why);

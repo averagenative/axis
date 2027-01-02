@@ -106,6 +106,7 @@ look(
 	gboolean ok;
 
 	memset(&read, 0, sizeof(read));
+	read.last = ask->last;
 	*busy = FALSE;
 	if (ask->what == AXIS_META_MUSIC_ASK_ARTISTS) {
 		ok = axis_meta_music_find_artists(self, ask->words, TRUE, self->cancel, &ask->artists, &read, &local);
@@ -174,8 +175,26 @@ ask_run(
 	AxisMeta *self = user_data;
 	g_autofree gchar *problem = NULL;
 	gboolean busy = FALSE;
-	gboolean ok = look(self, ask, &busy, &problem);
+	gboolean left = FALSE;
+	gboolean ok;
 
+	/* One that goes last can wait long for a thread: when nobody looked for
+	 * it meanwhile, it sends nothing. */
+	if (ask->last) {
+		g_mutex_lock(&self->lock);
+		left = g_get_monotonic_time() > ask->looked_us + bound_us(self);
+		if (left) {
+			ask->running = FALSE;
+			end(ask, AXIS_META_MUSIC_ASK_STILL_BUSY);
+			g_cond_broadcast(&self->asked);
+		}
+		g_mutex_unlock(&self->lock);
+		if (left) {
+			axis_meta_music_ask_unref(ask);
+			return;
+		}
+	}
+	ok = look(self, ask, &busy, &problem);
 	g_mutex_lock(&self->lock);
 	ask->running = FALSE;
 	if (ok) {
@@ -222,13 +241,16 @@ begin_round(
 	AxisMeta         *self,
 	AxisMetaMusicAsk *ask
 ){
-	if (self->ask_threads == NULL) {
+	GThreadPool *threads = ask->last ? self->ask_last_threads : self->ask_threads;
+
+	if (threads == NULL) {
 		ask->problem = g_strdup("Axis is stopping, so MusicBrainz was not asked. Try again in a minute.");
 		end(ask, AXIS_META_MUSIC_ASK_FAILED);
 		return;
 	}
 	ask->running = TRUE;
-	g_thread_pool_push(self->ask_threads, ask_ref(ask), NULL);
+	ask->begun++;
+	g_thread_pool_push(threads, ask_ref(ask), NULL);
 }
 
 /* (lock) The next round, when its time has come.  One that comes after the
@@ -263,6 +285,68 @@ serves(
 	return ask->running || g_get_monotonic_time() <= ask->begun_us + bound_us(self);
 }
 
+/* axis_meta_music_ask(), or with @last axis_meta_music_ask_last(): *@began
+ * then says whether this call began a round. */
+static AxisMetaMusicAsk *
+ask_for(
+	AxisMeta              *self,
+	AxisMetaMusicAskWhat   what,
+	const gchar           *words,
+	AxisMetaMusicAskHow    how,
+	gboolean               last,
+	guint                  wait_ms,
+	AxisMetaMusicAskState *state,
+	gboolean              *began
+){
+	g_autofree gchar *plain = NULL;
+	g_autofree gchar *key = NULL;
+	gint64 now = g_get_monotonic_time();
+	const gint64 until = now + (gint64)wait_ms * 1000;
+	AxisMetaMusicAsk *ask;
+	guint begun = 0;
+
+	*began = FALSE;
+	plain = axis_meta_query_key(words);
+	/* (One that goes last has a name of its own: a page that joined it would
+	 * wait behind the background too.) */
+	key = g_strdup_printf("%s%s:%s", last ? "last:" : "", what == AXIS_META_MUSIC_ASK_ARTISTS ? "artists" : "albums",
+		plain != NULL ? plain : words);
+	*state = AXIS_META_MUSIC_ASK_FAILED;
+	g_mutex_lock(&self->lock);
+	g_hash_table_foreach_remove(self->asks, kept_too_long, &now);
+	ask = g_hash_table_lookup(self->asks, key);
+	if (ask != NULL && serves(self, ask, how)) {
+		ask_ref(ask);
+		begun = ask->begun;
+	} else if (how == AXIS_META_MUSIC_ASK_POLL) {
+		g_mutex_unlock(&self->lock);
+		return NULL;
+	} else {
+		ask = g_new0(AxisMetaMusicAsk, 1);
+		ask->refs = 1;
+		ask->key = g_steal_pointer(&key);
+		ask->what = what;
+		ask->last = last;
+		ask->words = g_strdup(words);
+		ask->answer.total = -1;
+		ask->begun_us = now;
+		g_hash_table_replace(self->asks, ask->key, ask_ref(ask));
+		begin_round(self, ask);
+	}
+	ask->looked_us = g_get_monotonic_time();
+	go_on(self, ask);
+	while (!axis_meta_music_ask_ended(ask->state) && (now = g_get_monotonic_time()) < until) {
+		(void)g_cond_wait_until(&self->asked, &self->lock, ask->running ? until : MIN(until, ask->next_us));
+		go_on(self, ask);
+	}
+	*state = ask->state;
+	*began = ask->begun > begun;
+	if (axis_meta_music_ask_ended(ask->state))
+		ask->shown = TRUE;
+	g_mutex_unlock(&self->lock);
+	return ask;
+}
+
 AxisMetaMusicAsk *
 axis_meta_music_ask(
 	AxisMeta              *self,
@@ -272,46 +356,29 @@ axis_meta_music_ask(
 	guint                  wait_ms,
 	AxisMetaMusicAskState *state
 ){
-	g_autofree gchar *plain = NULL;
-	g_autofree gchar *key = NULL;
-	gint64 now = g_get_monotonic_time();
-	const gint64 until = now + (gint64)wait_ms * 1000;
-	AxisMetaMusicAsk *ask;
+	gboolean began;
 
 	g_return_val_if_fail(self != NULL && words != NULL && state != NULL, NULL);
 
-	plain = axis_meta_query_key(words);
-	key = g_strdup_printf("%s:%s", what == AXIS_META_MUSIC_ASK_ARTISTS ? "artists" : "albums", plain != NULL ? plain :
-		words);
-	*state = AXIS_META_MUSIC_ASK_FAILED;
-	g_mutex_lock(&self->lock);
-	g_hash_table_foreach_remove(self->asks, kept_too_long, &now);
-	ask = g_hash_table_lookup(self->asks, key);
-	if (ask != NULL && serves(self, ask, how)) {
-		ask_ref(ask);
-	} else if (how == AXIS_META_MUSIC_ASK_POLL) {
-		g_mutex_unlock(&self->lock);
-		return NULL;
-	} else {
-		ask = g_new0(AxisMetaMusicAsk, 1);
-		ask->refs = 1;
-		ask->key = g_steal_pointer(&key);
-		ask->what = what;
-		ask->words = g_strdup(words);
-		ask->answer.total = -1;
-		ask->begun_us = now;
-		g_hash_table_replace(self->asks, ask->key, ask_ref(ask));
-		begin_round(self, ask);
-	}
-	go_on(self, ask);
-	while (!axis_meta_music_ask_ended(ask->state) && (now = g_get_monotonic_time()) < until) {
-		(void)g_cond_wait_until(&self->asked, &self->lock, ask->running ? until : MIN(until, ask->next_us));
-		go_on(self, ask);
-	}
-	*state = ask->state;
-	if (axis_meta_music_ask_ended(ask->state))
-		ask->shown = TRUE;
-	g_mutex_unlock(&self->lock);
+	return ask_for(self, what, words, how, FALSE, wait_ms, state, &began);
+}
+
+AxisMetaMusicAsk *
+axis_meta_music_ask_last(
+	AxisMeta              *self,
+	const gchar           *words,
+	guint                  wait_ms,
+	AxisMetaMusicAskState *state,
+	gboolean              *sent
+){
+	AxisMetaMusicAsk *ask;
+
+	g_return_val_if_fail(self != NULL && words != NULL && state != NULL && sent != NULL, NULL);
+
+	ask = ask_for(self, AXIS_META_MUSIC_ASK_ALBUMS, words, AXIS_META_MUSIC_ASK_PAGE, TRUE, wait_ms, state, sent);
+	/* (A search saved of late is answered with nothing sent.) */
+	if (*state == AXIS_META_MUSIC_ASK_FOUND && !ask->answer.asked)
+		*sent = FALSE;
 	return ask;
 }
 
@@ -324,19 +391,26 @@ axis_meta_music_asks_init(AxisMeta *self)
 	/* (The key is the ask's own.) */
 	self->asks = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify)axis_meta_music_ask_unref);
 	self->ask_threads = g_thread_pool_new(ask_run, self, ASK_THREADS, FALSE, NULL);
+	/* (Of their own, so that one that waits behind the background holds no
+	 * page's.) */
+	self->ask_last_threads = g_thread_pool_new(ask_run, self, ASK_THREADS, FALSE, NULL);
 }
 
 void
 axis_meta_music_asks_stop(AxisMeta *self)
 {
 	GThreadPool *threads;
+	GThreadPool *last;
 
 	g_mutex_lock(&self->lock);
 	threads = g_steal_pointer(&self->ask_threads);
+	last = g_steal_pointer(&self->ask_last_threads);
 	g_mutex_unlock(&self->lock);
 	/* (Those queued run too, and end at once: they are cancelled.) */
 	if (threads != NULL)
 		g_thread_pool_free(threads, FALSE, TRUE);
+	if (last != NULL)
+		g_thread_pool_free(last, FALSE, TRUE);
 }
 
 void

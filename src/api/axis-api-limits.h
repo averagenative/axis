@@ -1,6 +1,7 @@
 /*
  * axis-api-limits.h - what an API token may add and search for in 24 hours,
- * and the module "API" that holds the two settings
+ * the module "API" that holds the two settings, and the title searches of a
+ * minute
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (add-title-api; add-automation-api, design.md section 9.)  A rolling 24
@@ -12,6 +13,10 @@
  * call ends.  How many seasons a new series has, with none named, is known
  * once its numbering was read: the searches are counted then, before the
  * series is kept.
+ *
+ * (add-title-search-api; add-automation-api, design.md section 9.)  Title
+ * searches that ask the details provider have a budget of a minute, for a
+ * token and for all of them together, in memory (AxisApiSearches).
  */
 
 #ifndef AXIS_API_LIMITS_H
@@ -85,6 +90,48 @@ axis_api_limits_take(
 /* One sentence or two for a person, naming the setting. */
 gchar *
 axis_api_room_message(const AxisApiRoom *room);
+
+/* In any 60 seconds: title searches that ask the provider, for one token and
+ * for all of them together. */
+#define AXIS_API_TOKEN_SEARCHES_A_MINUTE 30
+#define AXIS_API_SEARCHES_A_MINUTE       60
+
+/* The title searches of the last minute.  Not thread-safe: the API's main
+ * loop alone uses it. */
+typedef struct _AxisApiSearches AxisApiSearches;
+
+AxisApiSearches *
+axis_api_searches_new(void);
+
+void
+axis_api_searches_free(AxisApiSearches *self);
+
+/**
+ * axis_api_searches_take:
+ * @now: monotonic
+ * @all: (out): with no room, whether it is all tokens together that have none
+ *
+ * Counts one search of @token_id.
+ *
+ * Returns: 0, or how long until there is room for it (microseconds), and
+ *   nothing is counted
+ */
+gint64
+axis_api_searches_take(
+	AxisApiSearches *self,
+	gint64           token_id,
+	gint64           now,
+	gboolean        *all
+);
+
+/* The search of @token_id counted at @when asked no provider: it is not
+ * counted. */
+void
+axis_api_searches_give_back(
+	AxisApiSearches *self,
+	gint64           token_id,
+	gint64           when
+);
 
 /* The module "API": its two settings, on the Settings page. */
 const AxisModuleInfo *

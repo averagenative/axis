@@ -26,6 +26,7 @@ struct _AxisMetaLimiter
 	gchar  *last_error;		/* (lock) */
 	gint64  last_error_real;	/* (lock) */
 	guint   first_waiting;		/* (lock) callers with a person waiting */
+	guint   waiting;		/* (lock) callers waiting, but those that go last */
 	gboolean out;			/* (lock) a request sent alone is not over */
 };
 
@@ -136,6 +137,7 @@ static AxisMetaLimitResult
 acquire(
 	AxisMetaLimiter *self,
 	gboolean         first,
+	gboolean         last,
 	gboolean         alone,
 	gint64           spare_until_us,
 	gint64           deadline_us,
@@ -156,6 +158,8 @@ acquire(
 	g_mutex_lock(&self->lock);
 	if (first)
 		self->first_waiting++;
+	if (!last)
+		self->waiting++;
 	for (;;) {
 		gint64 now = g_get_monotonic_time();
 		gint64 held = MAX(self->paused_until, self->backoff_until);
@@ -191,8 +195,9 @@ acquire(
 			continue;
 		}
 		/* A person's request waits: this one waits behind it, until it took
-		 * its token (which wakes every waiter) or this one's deadline. */
-		if (!first && self->first_waiting > 0) {
+		 * its token (which wakes every waiter) or this one's deadline.  One
+		 * that goes last waits so behind every other. */
+		if ((!first && self->first_waiting > 0) || (last && self->waiting > 0)) {
 			if (deadline_us <= now) {
 				result = AXIS_META_LIMIT_DEADLINE;
 				break;
@@ -220,8 +225,10 @@ acquire(
 		}
 		g_cond_wait_until(&self->changed, &self->lock, earliest);
 	}
-	if (first) {
+	if (first)
 		self->first_waiting--;
+	if (!last) {
+		self->waiting--;
 		g_cond_broadcast(&self->changed);
 	}
 	g_mutex_unlock(&self->lock);
@@ -239,7 +246,7 @@ axis_meta_limiter_acquire_first(
 	GCancellable    *cancellable,
 	gint64          *until_us
 ){
-	return acquire(self, first, FALSE, spare_until_us, deadline_us, deadline_us, cancellable, until_us);
+	return acquire(self, first, FALSE, FALSE, spare_until_us, deadline_us, deadline_us, cancellable, until_us);
 }
 
 AxisMetaLimitResult
@@ -251,7 +258,17 @@ axis_meta_limiter_acquire_alone(
 	GCancellable    *cancellable,
 	gint64          *until_us
 ){
-	return acquire(self, first, TRUE, 0, deadline_us, MAX(deadline_us, free_by_us), cancellable, until_us);
+	return acquire(self, first, FALSE, TRUE, 0, deadline_us, MAX(deadline_us, free_by_us), cancellable, until_us);
+}
+
+AxisMetaLimitResult
+axis_meta_limiter_acquire_alone_last(
+	AxisMetaLimiter *self,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+){
+	return acquire(self, FALSE, TRUE, TRUE, 0, deadline_us, deadline_us, cancellable, until_us);
 }
 
 void

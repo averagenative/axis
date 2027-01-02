@@ -166,6 +166,17 @@ axis_meta_limiter_acquire_alone(
 	gint64          *until_us
 );
 
+/* As axis_meta_limiter_acquire_alone(), behind every other caller, the
+ * background's too: while one of them waits for a token, this one takes none.
+ * For what a client of the API looks for (add-title-search-api). */
+AxisMetaLimitResult
+axis_meta_limiter_acquire_alone_last(
+	AxisMetaLimiter *self,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+);
+
 /* The request of axis_meta_limiter_acquire_alone() is over. */
 void
 axis_meta_limiter_done(AxisMetaLimiter *self);

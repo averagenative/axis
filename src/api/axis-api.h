@@ -33,6 +33,10 @@
  *     token's acting budget (%AXIS_API_TOKEN_ACTS_A_MINUTE a minute: 429
  *     "act-limit"), a POST's content type (415) and size (413), and the
  *     parameters (400 "invalid" or "unknown-member").
+ *  9. For search_titles the budget of title searches, the token's and that
+ *     of all tokens together (api/axis-api-limits.h): 429 "token-limit",
+ *     and step 7 does not count the call.  One that asked no provider
+ *     (axis_api_call_asked_provider()) is given back when it ends.
  *
  * Then, on the API's own threads (%AXIS_API_THREADS, at most
  * %AXIS_API_MAX_PENDING running or waiting: 503 "busy" beyond): the maker
@@ -60,6 +64,9 @@
 G_BEGIN_DECLS
 
 #define AXIS_API_THREADS             4
+/* Of them, how many may wait at once for MusicBrainz, whose turn can be long
+ * in coming: the others answer everything else meanwhile. */
+#define AXIS_API_MAX_WAITING         2
 #define AXIS_API_MAX_PENDING         32
 #define AXIS_API_MAX_REQUEST_BYTES   (16 * 1024)
 #define AXIS_API_TOKEN_CALLS_A_MINUTE 300
@@ -221,6 +228,20 @@ axis_api_call_set_target(
 	AxisApiCall *call,
 	const gchar *target
 );
+
+/* The call asked a details provider for titles, so the title search it was
+ * counted as stays counted. */
+void
+axis_api_call_asked_provider(AxisApiCall *call);
+
+/* Whether the call may keep its thread waiting for MusicBrainz now: at most
+ * AXIS_API_MAX_WAITING calls do at once.  With %TRUE, axis_api_call_waited()
+ * follows when the wait is over. */
+gboolean
+axis_api_call_may_wait(AxisApiCall *call);
+
+void
+axis_api_call_waited(AxisApiCall *call);
 
 /**
  * axis_api_call_answer:

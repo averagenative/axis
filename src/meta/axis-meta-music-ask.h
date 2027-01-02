@@ -85,12 +85,15 @@ typedef struct
 	gchar                *key;
 	AxisMetaMusicAskWhat  what;
 	gchar                *words;
+	gboolean              last;	/* axis_meta_music_ask_last()'s */
 	/* All below: the layer's lock. */
 	AxisMetaMusicAskState state;
 	gboolean              running;	/* a round is under way */
 	gboolean              shown;	/* a page had the outcome */
+	guint                 begun;	/* rounds begun */
 	guint                 rounds;	/* ended */
 	gint64                begun_us;	/* monotonic */
+	gint64                looked_us;	/* when somebody last looked for the outcome */
 	gint64                next_us;	/* when the next round may begin */
 	gint64                ended_us;
 } AxisMetaMusicAsk;
@@ -120,6 +123,30 @@ axis_meta_music_ask(
 	AxisMetaMusicAskHow    how,
 	guint                  wait_ms,
 	AxisMetaMusicAskState *state
+);
+
+/**
+ * axis_meta_music_ask_last:
+ * @wait_ms: how long to wait for the outcome
+ * @sent: (out): this call began a round that asked MusicBrainz, or may ask it
+ *   still; %FALSE when it joined one or was given what was found of late
+ *
+ * As axis_meta_music_ask() of albums, by a page that was opened, for a client
+ * of the API (add-title-search-api): its requests go after every other, the
+ * Music module's own in the background too, so that while those keep
+ * MusicBrainz busy it finds nothing new.  It joins the asks of this kind
+ * alone.  One that nobody looked for in AXIS_META_MUSIC_ASK_BOUND_MS, when its
+ * thread comes, sends nothing.
+ *
+ * Returns: (transfer full): the ask
+ */
+AxisMetaMusicAsk *
+axis_meta_music_ask_last(
+	AxisMeta              *self,
+	const gchar           *words,
+	guint                  wait_ms,
+	AxisMetaMusicAskState *state,
+	gboolean              *sent
 );
 
 void

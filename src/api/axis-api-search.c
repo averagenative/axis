@@ -11,7 +11,8 @@
  * share of look-ups of the token's maker, and an album from what the store
  * holds and what MusicBrainz finds behind the call (meta/axis-meta-music-ask.h):
  * a call that the ask has not answered yet is told stale, and the next one
- * joins it.
+ * joins it.  A search that asks a provider counts in the budget of title
+ * searches (api/axis-api-limits.h).
  *
  * What an answer says of a title, it says the same way everywhere:
  *
@@ -42,7 +43,7 @@
 #define OVERVIEW_MAX  300
 
 /* How long a search of albums waits for MusicBrainz, behind the call. */
-#define ALBUM_ASK_WAIT_MS 7500
+#define ALBUM_ASK_WAIT_MS 1500
 
 /* The kinds, in the order of list_request_kinds. */
 typedef enum
@@ -713,7 +714,7 @@ take_titles(
  * find; *@stale while that ask has not answered. */
 static gboolean
 search_albums(
-	const AxisApiEngine  *engine,
+	AxisApiCall          *call,
 	const gchar          *query,
 	GPtrArray            *owned,
 	GPtrArray            *found,
@@ -721,12 +722,21 @@ search_albums(
 	gboolean             *stale,
 	GError              **error
 ){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
 	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	g_autoptr(GPtrArray) stored = NULL;
 	AxisMetaMusicAskState state = AXIS_META_MUSIC_ASK_ASKING;
+	gboolean waits = axis_api_call_may_wait(call);
+	gboolean sent = FALSE;
 
-	*ask = axis_meta_music_ask(engine->meta, AXIS_META_MUSIC_ASK_ALBUMS, query, AXIS_META_MUSIC_ASK_PAGE,
-		ALBUM_ASK_WAIT_MS, &state);
+	/* Behind everything else that Axis asks MusicBrainz, Music's own work
+	 * too.  Only some calls wait for it, so that the API's other threads
+	 * answer: the rest are told stale at once. */
+	*ask = axis_meta_music_ask_last(engine->meta, query, waits ? ALBUM_ASK_WAIT_MS : 0, &state, &sent);
+	if (waits)
+		axis_api_call_waited(call);
+	if (sent)
+		axis_api_call_asked_provider(call);
 	if (*ask != NULL && state == AXIS_META_MUSIC_ASK_FOUND)
 		take_titles(found, seen, (*ask)->answer.titles, NULL);
 	else
@@ -765,6 +775,8 @@ search_provider(
 	if (!axis_meta_search_page_for(engine->meta, asker, provider->name, meta_kinds[kind], query, year, page,
 	        AXIS_META_DEFAULT_WAIT_MS, &answer, error))
 		return FALSE;
+	if (answer.asked)
+		axis_api_call_asked_provider(call);
 	/* A provider of books that a person signs in to (Hardcover) that did not
 	 * answer gives way to the next one, as on Axis's own search. */
 	if (kind == KIND_BOOK && answer.saved && !answer.held && provider->signin != NULL) {
@@ -776,6 +788,8 @@ search_provider(
 		        page, AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
 			axis_meta_search_answer_clear(&answer);
 			answer = other;
+			if (answer.asked)
+				axis_api_call_asked_provider(call);
 		}
 	}
 	if (answer.held) {
@@ -848,7 +862,7 @@ axis_api_op_search_titles(AxisApiCall *call)
 	}
 	/* Albums have one page: what MusicBrainz and the store have. */
 	if (kind == KIND_ALBUM)
-		searched = page > 1 || search_albums(engine, query, owned, found, &ask, &stale, &error);
+		searched = page > 1 || search_albums(call, query, owned, found, &ask, &stale, &error);
 	else
 		searched = search_provider(call, provider, kind, query, year, page, owned, found, &more, &stale, &answered,
 			&error);

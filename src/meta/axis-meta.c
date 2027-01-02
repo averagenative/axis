@@ -974,6 +974,7 @@ lookup_answer(
 		axis_meta_pending_unref(self, pending);
 		return TRUE;
 	}
+	answer->asked = TRUE;
 	if (here != NULL ? axis_meta_ask_here(self, pending, cancellable, &partly, &partly_why, here, &asked) :
 	    axis_meta_ask_partly(self, pending, wait_ms, &partly, &partly_why, &asked)) {
 		if (!read_lookup(self, entry, kind, lookup, query, year, &found, answer, error))
@@ -991,6 +992,7 @@ lookup_answer(
 		answer->saved = TRUE;
 		answer->problem = problem_text(asked);
 		answer->held = g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_SHARE);
+		answer->asked = !answer->held;
 		if (g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
 			answer->unreadable = axis_meta_fetch_unreadable_why(asked, entry->info);
 	}

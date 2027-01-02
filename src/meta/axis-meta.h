@@ -692,6 +692,9 @@ axis_meta_title_period(
  * @held: with @saved, nothing was sent: the person who asks has used their
  *   share of look-ups of books (axis_meta_search_page_for()), and no other
  *   provider is to be asked in its place
+ * @asked: what is saved was not fresh, so the provider was asked (or another
+ *   caller's same question joined), whether it answered or not; %FALSE with
+ *   @held
  * @partly: the answer shown was read with books left out of it (of a shape
  *   Axis does not read): @titles are not all the provider gave, and no
  *   "nothing fits" may be concluded from them.  Such an answer is stored,
@@ -713,6 +716,7 @@ typedef struct
 	gboolean                    more;
 	gchar                      *unreadable;
 	gboolean                    held;
+	gboolean                    asked;
 	gboolean                    partly;
 	guint                       left_out;
 	gchar                      *left_out_why;
@@ -1408,6 +1412,9 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  *   twice.  axis_meta_music_read_clear() leaves it as it is
  * @end_us: (in): no request starts at or after this time
  *   (g_get_monotonic_time()); 0 for no such end.  Left as it is too
+ * @last: (in): for axis_meta_music_search_albums() alone: its request goes
+ *   after every other, the background's too, and waits for its turn as long
+ *   as the background's may (add-title-search-api).  Left as it is too
  * @unconnected: it failed for want of a connection (none open in time,
  *   refused, or dropped as it opened), so MusicBrainz answered nothing
  * @late: it failed because that time came before it was done
@@ -1433,6 +1440,7 @@ typedef struct
 	gboolean  busy;
 	gint64    busy_until_us;
 	gint64    end_us;
+	gboolean  last;
 	gboolean  late;
 	gboolean  unconnected;
 } AxisMetaMusicRead;
