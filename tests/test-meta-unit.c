@@ -367,6 +367,64 @@ test_limiter_alone(void)
 	axis_meta_limiter_free(limiter);
 }
 
+typedef struct
+{
+	AxisMetaLimiter *limiter;
+	gboolean         last;
+	gint            *turns;		/* atomic */
+	gint             turn;		/* which turn this one had, from 1 */
+} Turn;
+
+static gpointer
+take_turn(gpointer data)
+{
+	Turn *turn = data;
+	const gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	g_assert_cmpint(turn->last ? axis_meta_limiter_acquire_alone_last(turn->limiter, until, NULL, NULL) :
+		axis_meta_limiter_acquire_alone(turn->limiter, FALSE, until, until, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	turn->turn = g_atomic_int_add(turn->turns, 1) + 1;
+	axis_meta_limiter_done(turn->limiter);
+	return NULL;
+}
+
+/* (add-title-search-api.)  What goes last has its turn after everything that
+ * waits, the background too, though it came first; with nobody waiting it has
+ * the next one. */
+static void
+test_limiter_last(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(20.0, 1);
+	guint round;
+	guint i;
+
+	/* (Several rounds: without the rule it would be last in some by chance.) */
+	for (round = 0; round < 6; round++) {
+		Turn turns[4] = { { 0 } };
+		GThread *threads[4];
+		gint had = 0;
+
+		/* One is out, so that they all wait. */
+		g_assert_cmpint(axis_meta_limiter_acquire_alone(limiter, FALSE, G_MAXINT64, G_MAXINT64, NULL, NULL), ==,
+			AXIS_META_LIMIT_OK);
+		for (i = 0; i < 4; i++) {
+			turns[i].limiter = limiter;
+			turns[i].last = i == 0;
+			turns[i].turns = &had;
+			threads[i] = g_thread_new("turn", take_turn, &turns[i]);
+			g_usleep(50000);
+		}
+		axis_meta_limiter_done(limiter);
+		for (i = 0; i < 4; i++)
+			g_thread_join(threads[i]);
+		g_assert_cmpint(turns[0].turn, ==, 4);
+	}
+	g_assert_cmpint(axis_meta_limiter_acquire_alone_last(limiter, g_get_monotonic_time() + G_USEC_PER_SEC, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	axis_meta_limiter_done(limiter);
+	axis_meta_limiter_free(limiter);
+}
+
 /* MusicBrainz's pace: one request every AXIS_META_MUSICBRAINZ_INTERVAL_MS,
  * clearly under its one a second, with no burst; and a request sent again
  * after MusicBrainz asked Axis to wait, once the wait is over, still keeps
@@ -856,6 +914,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/limit/gcra", test_gcra);
 	g_test_add_func("/meta/limiter/sent-late", test_limiter_sent_late);
 	g_test_add_func("/meta/limiter/alone", test_limiter_alone);
+	g_test_add_func("/meta/limiter/last", test_limiter_last);
 	g_test_add_func("/meta-unit/limit/rate", test_limiter_rate);
 	g_test_add_func("/meta-unit/limit/pause-and-backoff", test_limiter_pause_and_backoff);
 	g_test_add_func("/meta-unit/limit/musicbrainz-pace", test_limiter_musicbrainz_pace);

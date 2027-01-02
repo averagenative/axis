@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "api/axis-api-doc.h"
+#include "api/axis-api-limits.h"
 #include "api/axis-api-ops.h"
 #include "api/axis-api-read.h"
 #include "api/axis-api-tokens.h"
@@ -460,6 +461,36 @@ test_markdown(void)
 	}
 }
 
+/* The title searches of a minute: a token's own, those of all together, the
+ * wait until the oldest counted is a minute old, and what is given back. */
+static void
+test_searches(void)
+{
+	AxisApiSearches *searches = axis_api_searches_new();
+	gboolean all = TRUE;
+	gint64 second = G_USEC_PER_SEC;
+	guint i;
+
+	for (i = 0; i < AXIS_API_TOKEN_SEARCHES_A_MINUTE; i++)
+		g_assert_cmpint(axis_api_searches_take(searches, 1, (gint64)i * second, &all), ==, 0);
+	g_assert_cmpint(axis_api_searches_take(searches, 1, 30 * second, &all), ==, 30 * second);
+	g_assert_false(all);
+	/* Another token's own; then all of them have none. */
+	for (i = 0; i < AXIS_API_SEARCHES_A_MINUTE - AXIS_API_TOKEN_SEARCHES_A_MINUTE; i++)
+		g_assert_cmpint(axis_api_searches_take(searches, 2, 31 * second, &all), ==, 0);
+	g_assert_cmpint(axis_api_searches_take(searches, 3, 40 * second, &all), ==, 20 * second);
+	g_assert_true(all);
+	/* One that asked nobody makes room again, and only its own token's. */
+	axis_api_searches_give_back(searches, 3, 31 * second);
+	g_assert_cmpint(axis_api_searches_take(searches, 3, 40 * second, &all), >, 0);
+	axis_api_searches_give_back(searches, 2, 31 * second);
+	g_assert_cmpint(axis_api_searches_take(searches, 3, 40 * second, &all), ==, 0);
+	/* In any 60 seconds no more than 30, however they are spread. */
+	g_assert_cmpint(axis_api_searches_take(searches, 1, 60 * second, &all), ==, 0);
+	g_assert_cmpint(axis_api_searches_take(searches, 1, 60 * second, &all), ==, second);
+	axis_api_searches_free(searches);
+}
+
 int
 main(
 	int   argc,
@@ -481,6 +512,7 @@ main(
 	g_test_add_func("/api/write/undefined-member", test_write_undefined_member);
 	g_test_add_func("/api/write/examples-fit", test_examples_fit);
 	g_test_add_func("/api/answer/time", test_time);
+	g_test_add_func("/api/searches-a-minute", test_searches);
 	g_test_add_func("/api/describe/routes-agree", test_openapi);
 	g_test_add_func("/api/describe/markdown", test_markdown);
 

@@ -2425,12 +2425,17 @@ test_music_defaults(Fixture *fx, gconstpointer data)
 	gint64 profile = N("SELECT id FROM music_profile ORDER BY id LIMIT 1");
 	g_autofree gchar *defaults = g_strdup_printf("movies_root=&music_root=%" G_GINT64_FORMAT "&music_profile=%"
 		G_GINT64_FORMAT, folder, profile);
+	gint64 incoming = axis_test_library_add_root(fx->r->t, fx->r->volume_id, fx->r->disk, "music-incoming",
+		AXIS_MEDIA_MUSIC);
+	g_autofree gchar *import = g_strdup_printf("music_root=%" G_GINT64_FORMAT "&music_profile=%" G_GINT64_FORMAT, incoming,
+		profile);
 	g_autofree gchar *wrong = g_strdup_printf("music_root=%" G_GINT64_FORMAT "&music_profile=%" G_GINT64_FORMAT,
 		fx->r->films_root, profile);
 	g_autoptr(GError) error = NULL;
 	AxisRequestDefaults read;
 	AxisTestReply reply;
 
+	N("UPDATE library_root SET mode = 'import' WHERE id = %" G_GINT64_FORMAT " RETURNING id", incoming);
 	reply = get_as(fx, fx->admin, "/requests");
 	assert_contains(reply.body, "Music folder for albums added through the API");
 	assert_contains(reply.body, "Format profile for albums added through the API");
@@ -2447,6 +2452,16 @@ test_music_defaults(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(read.music_root, ==, folder);
 	g_assert_cmpint(read.music_profile, ==, profile);
 	g_assert_true(read.music_ok);
+
+	/* An import folder is no place for an album: not listed, and not saved.
+	 * (The listed one says its disk.) */
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_contains(reply.body, ">music, on ");
+	assert_lacks(reply.body, "music-incoming");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", import);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
 
 	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, FALSE, &error));
 	g_assert_no_error(error);

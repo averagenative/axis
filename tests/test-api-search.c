@@ -681,6 +681,772 @@ test_module_off(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(read.status, ==, 200);
 }
 
+/* ── Several calls at once, and the edges ───────────────────────── */
+
+typedef struct
+{
+	guint16      port;
+	const gchar *token;
+	const gchar *method;
+	const gchar *path;
+	const gchar *body;
+	gint        *left;	/* atomic */
+	guint        status;
+	gint64       took_ms;
+	gboolean     added;
+} Racer;
+
+static gpointer
+race(gpointer user_data)
+{
+	Racer *racer = user_data;
+	g_autoptr(GMainContext) context = g_main_context_new();
+	g_autoptr(SoupSession) session = NULL;
+	g_autoptr(SoupMessage) message = NULL;
+	g_autoptr(GBytes) answer = NULL;
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u%s", (guint)racer->port, racer->path);
+	g_autofree gchar *bearer = g_strconcat("Bearer ", racer->token, NULL);
+	gint64 began = g_get_monotonic_time();
+
+	g_main_context_push_thread_default(context);
+	session = soup_session_new_with_options("proxy-resolver", (GProxyResolver *)NULL, "timeout", 40u, NULL);
+	message = soup_message_new(racer->method, url);
+	soup_message_headers_append(soup_message_get_request_headers(message), "Authorization", bearer);
+	if (racer->body != NULL) {
+		g_autoptr(GBytes) body = g_bytes_new_static(racer->body, strlen(racer->body));
+
+		soup_message_set_request_body_from_bytes(message, "application/json", body);
+	}
+	answer = soup_session_send_and_read(session, message, NULL, NULL);
+	racer->took_ms = (g_get_monotonic_time() - began) / 1000;
+	racer->status = soup_message_get_status(message);
+	racer->added = answer != NULL && g_strstr_len(g_bytes_get_data(answer, NULL), (gssize)g_bytes_get_size(answer),
+		"\"added\":true") != NULL;
+	g_clear_object(&message);
+	g_clear_object(&session);
+	g_main_context_pop_thread_default(context);
+	g_atomic_int_dec_and_test(racer->left);
+	return NULL;
+}
+
+static void
+run_race(
+	Fixture *fx,
+	Racer   *racers,
+	guint    n,
+	guint    apart_ms	/* before the last one */
+){
+	g_autoptr(GPtrArray) threads = g_ptr_array_new();
+	gint left = (gint)n;
+	guint i;
+
+	for (i = 0; i < n; i++) {
+		racers[i].port = fx->port;
+		racers[i].left = &left;
+		if (racers[i].token == NULL)
+			racers[i].token = fx->token;
+		if (apart_ms > 0 && i + 1 == n) {
+			gint64 until = g_get_monotonic_time() + (gint64)apart_ms * 1000;
+
+			while (g_get_monotonic_time() < until)
+				g_main_context_iteration(NULL, FALSE);
+		}
+		g_ptr_array_add(threads, g_thread_new("racer", race, &racers[i]));
+	}
+	while (g_atomic_int_get(&left) > 0)
+		g_main_context_iteration(NULL, FALSE);
+	for (i = 0; i < n; i++)
+		g_thread_join(g_ptr_array_index(threads, i));
+}
+
+static gint64
+stored_album(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *mbid
+){
+	return N("INSERT INTO meta_title (kind, title, year, release_date, date_precision, provider, provider_id, adult,"
+		" overview) VALUES ('album', '%s', 2028, '2028-03-01', 'day', 'musicbrainz', '%s', false, '') RETURNING id",
+		name, mbid);
+}
+
+#define MADE_ALBUM "b9000000-0000-4000-8000-000000000001"
+
+/* 70 characters of three bytes each: within the 100 the parameter allows. */
+static gchar *
+wide_for(void)
+{
+	GString *text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < 70; i++)
+		g_string_append_unichar(text, 0x6f22);
+	return g_string_free(text, FALSE);
+}
+
+/* A "for" within its bounds must not remove the token from an album's
+ * record. */
+static void
+test_for_album(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *wide = wide_for();
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT ", \"for\": \"%s\"}", album, wide);
+	g_auto(AxisTestReply) added = { 0 };
+	g_autofree gchar *by = NULL;
+	g_autofree gchar *owner = NULL;
+
+	set_music_defaults(fx);
+	added = post(fx, "/api/v1/albums", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	by = Q("SELECT coalesce(by_user, '(nobody)') FROM music_event WHERE kind = 'added'");
+	owner = Q("SELECT coalesce(added_by, '(nobody)') FROM music_album");
+	g_test_message("history: %s; added_by: %s", by, owner);
+	g_assert_true(g_str_has_prefix(by, "root via API (lattice)"));
+	g_assert_true(g_str_has_prefix(owner, "root via API (lattice)"));
+}
+
+static void
+test_for_book(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *wide = wide_for();
+	gint64 book = axis_test_requests_book(fx->r, "The Copper Lantern", "Cy Placeholder", 2031);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT ", \"for\": \"%s\"}", book, wide);
+	g_auto(AxisTestReply) added = { 0 };
+	g_autofree gchar *by = NULL;
+	g_autofree gchar *owner = NULL;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	added = post(fx, "/api/v1/books", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	by = Q("SELECT coalesce(by_user, '(nobody)') FROM book_event WHERE kind = 'added'");
+	owner = Q("SELECT coalesce(added_by, '(nobody)') FROM book");
+	g_test_message("history: %s; added_by: %s", by, owner);
+	g_assert_true(g_str_has_prefix(by, "root via API (lattice)"));
+	g_assert_true(g_str_has_prefix(owner, "root via API (lattice)"));
+}
+
+/* "Calling it again is safe": with the day's room used up, a repeat too. */
+static void
+test_repeat_at_limit(Fixture *fx, gconstpointer data)
+{
+	gint64 book = axis_test_requests_book(fx->r, "The Copper Lantern", "Cy Placeholder", 2031);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", book);
+	g_autoptr(GError) error = NULL;
+	g_auto(AxisTestReply) film = { 0 };
+	g_auto(AxisTestReply) film_again = { 0 };
+	g_auto(AxisTestReply) added = { 0 };
+	g_auto(AxisTestReply) again = { 0 };
+	g_auto(AxisTestReply) over = { 0 };
+	g_auto(AxisTestReply) album_again = { 0 };
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *album_body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+
+	axis_test_requests_set_defaults(fx->r);
+	axis_test_requests_set_book_defaults(fx->r);
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_API_SETTING_ADDS_A_DAY, "2", &error));
+	film = post(fx, "/api/v1/movies", "{\"tmdb_id\": " AXIS_TEST_REQUESTS_ORCHARD "}");
+	g_assert_cmpuint(film.status, ==, 200);
+	added = post(fx, "/api/v1/books", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	film_again = post(fx, "/api/v1/movies", "{\"tmdb_id\": " AXIS_TEST_REQUESTS_ORCHARD "}");
+	g_assert_cmpuint(film_again.status, ==, 200);
+	again = post(fx, "/api/v1/books", body);
+	g_test_message("the book again: %u %s", again.status, again.body);
+	g_assert_cmpuint(again.status, ==, 200);
+	g_assert_nonnull(strstr(again.body, "\"added\":false"));
+	/* An album as well; a new one is refused. */
+	set_music_defaults(fx);
+	over = post(fx, "/api/v1/albums", album_body);
+	assert_error(&over, 429, "daily-limit");
+	N("INSERT INTO music_album (title_id, profile_id, root_id, get_missing) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", NULL, false) RETURNING id", album, fx->music_profile);
+	album_again = post(fx, "/api/v1/albums", album_body);
+	g_assert_cmpuint(album_again.status, ==, 200);
+	g_assert_nonnull(strstr(album_again.body, "\"added\":false"));
+}
+
+/* A failed or refused add and a repeat count nothing. */
+static void
+test_counts(Fixture *fx, gconstpointer data)
+{
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+	g_auto(AxisTestReply) unplaced = { 0 };
+	g_auto(AxisTestReply) none = { 0 };
+	g_auto(AxisTestReply) added = { 0 };
+	g_auto(AxisTestReply) again = { 0 };
+
+	unplaced = post(fx, "/api/v1/albums", body);
+	assert_error(&unplaced, 409, "needs-placement");
+	none = post(fx, "/api/v1/albums", "{\"title_id\": 999999}");
+	assert_error(&none, 404, "not-found");
+	g_assert_cmpint(N("SELECT coalesce(sum(titles_added + searches), 0) FROM api_token_use"), ==, 0);
+	set_music_defaults(fx);
+	added = post(fx, "/api/v1/albums", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	again = post(fx, "/api/v1/albums", body);
+	g_assert_cmpuint(again.status, ==, 200);
+	g_assert_cmpint(N("SELECT sum(titles_added) FROM api_token_use"), ==, 1);
+	g_assert_cmpint(N("SELECT sum(searches) FROM api_token_use"), ==, 1);
+}
+
+/* An import folder of Music is no place for an album: the card must not take
+ * it, or the kinds must not say ready. */
+static void
+test_import_folder(Fixture *fx, gconstpointer data)
+{
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+	g_auto(AxisTestReply) kinds = { 0 };
+	g_auto(AxisTestReply) added = { 0 };
+	g_autoptr(JsonParser) parser = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisRequestDefaults defaults;
+	gboolean ready;
+
+	set_music_defaults(fx);
+	N("UPDATE library_root SET mode = 'import' WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->music_root);
+	g_assert_true(axis_requests_get_defaults(fx->r->requests, &defaults, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(defaults.music_root, ==, fx->music_root);
+	g_assert_false(axis_requests_set_defaults(fx->r->requests, &defaults, &error));
+	g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID);
+	kinds = get(fx, "/api/v1/titles/kinds");
+	ready = json_object_get_boolean_member(kind_entry(root_of(&kinds, &parser), "album"), "ready");
+	added = post(fx, "/api/v1/albums", body);
+	g_test_message("ready %d, add %u %s", ready, added.status, added.body);
+	g_assert_false(ready);
+	assert_error(&added, 409, "needs-placement");
+}
+
+/* An album Music has, its switch off: left as it is, to the last column. */
+static void
+test_album_kept(Fixture *fx, gconstpointer data)
+{
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_auto(AxisTestReply) added = { 0 };
+	gint64 jobs;
+	gint64 events;
+
+	set_music_defaults(fx);
+	N("INSERT INTO music_album (title_id, profile_id, root_id, get_missing, added_how) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", NULL, false, 'on_disk') RETURNING id", album, fx->music_profile);
+	before = Q("SELECT a::text FROM music_album a");
+	jobs = N("SELECT count(*) FROM job");
+	events = N("SELECT count(*) FROM music_event");
+	added = post(fx, "/api/v1/albums", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	g_assert_nonnull(strstr(added.body, "\"added\":false"));
+	after = Q("SELECT a::text FROM music_album a");
+	g_assert_cmpstr(before, ==, after);
+	g_assert_cmpint(N("SELECT count(*) FROM job"), ==, jobs);
+	g_assert_cmpint(N("SELECT count(*) FROM music_event"), ==, events);
+}
+
+/* What a new album starts by itself: the fetch of its releases, no more. */
+static void
+test_album_starts(Fixture *fx, gconstpointer data)
+{
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+	g_auto(AxisTestReply) added = { 0 };
+	g_autofree gchar *kinds = NULL;
+	g_autofree gchar *said = NULL;
+
+	set_music_defaults(fx);
+	added = post(fx, "/api/v1/albums", body);
+	g_assert_cmpuint(added.status, ==, 200);
+	kinds = Q("SELECT coalesce(string_agg(kind, ',' ORDER BY kind), '') FROM job");
+	said = Q("SELECT text FROM music_event WHERE kind = 'added'");
+	g_test_message("jobs: %s; history: %s", kinds, said);
+	g_assert_cmpstr(kinds, ==, "music.releases");
+	g_assert_cmpstr(said, ==, "Added through the API, to get the whole album.");
+	g_assert_cmpint(N("SELECT count(*) FROM music_soulseek_search"), ==, 0);
+}
+
+static void
+test_races(Fixture *fx, gconstpointer data)
+{
+	gint64 book = axis_test_requests_book(fx->r, "The Copper Lantern", "Cy Placeholder", 2031);
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *book_body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", book);
+	g_autofree gchar *album_body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}", album);
+	Racer books[4] = { { 0 } };
+	Racer albums[4] = { { 0 } };
+	guint added = 0;
+	guint i;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	set_music_defaults(fx);
+	for (i = 0; i < 4; i++) {
+		books[i].method = albums[i].method = "POST";
+		books[i].path = "/api/v1/books";
+		books[i].body = book_body;
+		albums[i].path = "/api/v1/albums";
+		albums[i].body = album_body;
+	}
+	run_race(fx, books, 4, 0);
+	for (i = 0; i < 4; i++) {
+		g_assert_cmpuint(books[i].status, ==, 200);
+		added += books[i].added ? 1 : 0;
+	}
+	g_assert_cmpuint(added, ==, 1);
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 1);
+	run_race(fx, albums, 4, 0);
+	for (added = 0, i = 0; i < 4; i++) {
+		g_assert_cmpuint(albums[i].status, ==, 200);
+		added += albums[i].added ? 1 : 0;
+	}
+	g_assert_cmpuint(added, ==, 1);
+	g_assert_cmpint(N("SELECT count(*) FROM music_album"), ==, 1);
+	g_assert_cmpint(N("SELECT sum(titles_added) FROM api_token_use"), ==, 2);
+}
+
+/* Two books that look alike, added at the same moment: one is refused. */
+static void
+test_race_alike(Fixture *fx, gconstpointer data)
+{
+	Racer racers[2] = { { 0 } };
+	gchar *bodies[2] = { NULL, NULL };
+	guint round;
+	guint both = 0;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	for (round = 0; round < 10; round++) {
+		g_autofree gchar *name = g_strdup_printf("The Copper Lantern %c", 'A' + (gint)round);
+		guint i;
+
+		for (i = 0; i < 2; i++) {
+			g_free(bodies[i]);
+			bodies[i] = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT "}",
+				axis_test_requests_book(fx->r, name, "Cy Placeholder", 2031));
+			memset(&racers[i], 0, sizeof(racers[i]));
+			racers[i].method = "POST";
+			racers[i].path = "/api/v1/books";
+			racers[i].body = bodies[i];
+		}
+		run_race(fx, racers, 2, 0);
+		if (racers[0].added && racers[1].added)
+			both++;
+	}
+	g_free(bodies[0]);
+	g_free(bodies[1]);
+	g_test_message("both of two look-alikes were added in %u of 10 rounds", both);
+	g_assert_cmpuint(both, ==, 0);
+}
+
+/* A series that the store's search result does not mark as adult, and its
+ * provider's full record does. */
+static void
+test_adult_late(Fixture *fx, gconstpointer data)
+{
+	static const gchar record[] = "{\"id\":\"201\",\"kind\":\"series\",\"title\":\"Fixture Street\",\"year\":2021,"
+		"\"status\":\"ended\",\"overview\":\"A made-up series.\",\"adult\":true,\"seasons\":[{\"number\":1,"
+		"\"name\":\"Season 1\",\"air_date\":\"2021-02-01\",\"episodes\":2}]}";
+	g_autoptr(GBytes) bytes = g_bytes_new_static(record, strlen(record));
+	g_auto(AxisTestReply) found = { 0 };
+	g_auto(AxisTestReply) first = { 0 };
+	g_auto(AxisTestReply) second = { 0 };
+	g_autoptr(JsonParser) parser = NULL;
+	g_autofree gchar *path = NULL;
+	JsonObject *title;
+
+	found = get(fx, "/api/v1/titles?kind=series&query=fixture+street");
+	title = named(json_object_get_array_member(root_of(&found, &parser), "titles"), "Fixture Street");
+	g_assert_nonnull(title);
+	g_assert_cmpstr(json_object_get_string_member(title, "provider_id"), ==, "201");
+	path = g_strdup_printf("/api/v1/titles/%" G_GINT64_FORMAT, json_object_get_int_member(title, "title_id"));
+	axis_test_plex_route_full(fx->r->fa->api, "/title/series/201", 200, "application/json", bytes, NULL);
+	first = get(fx, path);
+	second = get(fx, path);
+	g_test_message("first %u, second %u", first.status, second.status);
+	assert_error(&second, 404, "not-found");
+	assert_error(&first, 404, "not-found");
+}
+
+/* A series read long ago, which has a new season at its provider now. */
+static void
+test_season_old(Fixture *fx, gconstpointer data)
+{
+	static const gchar record[] = "{\"id\":\"351\",\"kind\":\"series\",\"title\":\"Harbour of Glass\",\"year\":2020,"
+		"\"status\":\"returning\",\"overview\":\"A made-up series.\",\"seasons\":["
+		"{\"number\":1,\"name\":\"Season 1\",\"air_date\":\"2021-02-01\",\"episodes\":2},"
+		"{\"number\":2,\"name\":\"Season 2\",\"air_date\":\"2022-02-01\",\"episodes\":2},"
+		"{\"number\":3,\"name\":\"Season 3\",\"air_date\":\"2023-02-01\",\"episodes\":2},"
+		"{\"number\":4,\"name\":\"Season 4\",\"air_date\":\"2024-02-01\",\"episodes\":2}]}";
+	g_autoptr(GBytes) bytes = g_bytes_new_static(record, strlen(record));
+	gint64 series = axis_test_requests_title(fx->r, AXIS_META_KIND_SERIES, AXIS_TEST_REQUESTS_HARBOUR);
+	g_autofree gchar *path = g_strdup_printf("/api/v1/titles/%" G_GINT64_FORMAT, series);
+	g_auto(AxisTestReply) read = { 0 };
+	g_autoptr(JsonParser) parser = NULL;
+	AxisMetaTitleAnswer page;
+	g_autoptr(GError) error = NULL;
+
+	N("UPDATE meta_title SET fetched_at = now() - interval '400 days', detail_fetched_at = now() - interval '400 days'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", series);
+	axis_test_plex_route_full(fx->r->fa->api, "/title/series/351", 200, "application/json", bytes, NULL);
+	read = get(fx, path);
+	g_assert_cmpuint(read.status, ==, 200);
+	g_test_message("%s", read.body);
+	g_test_message("latest_season: %" G_GINT64_FORMAT, json_object_get_int_member(
+		json_object_get_object_member(root_of(&read, &parser), "title"), "latest_season"));
+	/* What the title's page in Axis reads at this moment. */
+	memset(&page, 0, sizeof(page));
+	g_assert_true(axis_meta_get_title(fx->r->meta, series, AXIS_META_DEFAULT_WAIT_MS, &page, &error));
+	g_assert_no_error(error);
+	axis_meta_title_answer_clear(&page);
+	g_assert_cmpint(N("SELECT max(number) FROM meta_season WHERE title_id = %" G_GINT64_FORMAT, series), ==, 4);
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(json_node_get_object(
+		json_parser_get_root(parser)), "title"), "latest_season"), ==, 4);
+}
+
+/* Callers of the same words join one ask. */
+static void
+test_join(Fixture *fx, gconstpointer data)
+{
+	Racer racers[4] = { { 0 } };
+	guint before = axis_test_musicbrainz_requests(fx->mb);
+	guint i;
+
+	axis_test_musicbrainz_slow(fx->mb, 1, 1500);
+	for (i = 0; i < 4; i++) {
+		racers[i].method = "GET";
+		racers[i].path = i % 2 == 0 ? "/api/v1/titles?kind=album&query=copperfen+nights" :
+			"/api/v1/titles?kind=album&query=Copperfen++NIGHTS";
+		racers[i].token = fx->reader;
+	}
+	run_race(fx, racers, 4, 0);
+	for (i = 0; i < 4; i++)
+		g_assert_cmpuint(racers[i].status, ==, 200);
+	g_test_message("MusicBrainz was asked %u times", axis_test_musicbrainz_requests(fx->mb) - before);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 1);
+}
+
+/* The longest account name and token name, and a "for" of 100: on every kind
+ * the maker, the token's name and the beginning of "for" are kept. */
+static void
+test_for_longest(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const paths[] = { "/api/v1/movies", "/api/v1/series", "/api/v1/books", "/api/v1/albums" };
+	static const gchar *const tables[] = { "movie", "series", "book", "music_album" };
+	static const gchar *const events[] = { "movie_event", "series_event", "book_event", "music_event" };
+	g_autofree gchar *maker = g_strnfill(64, 'm');
+	g_autofree gchar *name = g_strnfill(32, 't');
+	g_autofree gchar *whom = g_strnfill(100, 'w');
+	g_autofree gchar *kept = g_strnfill(88, 'w');
+	g_autofree gchar *expected = g_strdup_printf("%s via API (%s) for %s", maker, name, kept);
+	g_autoptr(GError) error = NULL;
+	gchar *token = NULL;
+	gint64 made = 0;
+	guint i;
+
+	axis_test_requests_set_defaults(fx->r);
+	axis_test_requests_set_book_defaults(fx->r);
+	set_music_defaults(fx);
+	g_assert_true(axis_api_tokens_create(fx->tokens, fx->r->t->pool, fx->r->admin, maker, name, AXIS_API_SCOPE_ADD, 90,
+		&token, &made, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < G_N_ELEMENTS(paths); i++) {
+		g_autofree gchar *body = NULL;
+		g_autofree gchar *owner = NULL;
+		g_autofree gchar *by = NULL;
+		g_auto(AxisTestReply) added = { 0 };
+
+		if (i < 2)
+			body = g_strdup_printf("{\"tmdb_id\": %s, \"for\": \"%s\"}", i == 0 ? AXIS_TEST_REQUESTS_ORCHARD :
+				AXIS_TEST_REQUESTS_HARBOUR, whom);
+		else
+			body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT ", \"for\": \"%s\"}", i == 2 ?
+				axis_test_requests_book(fx->r, "The Copper Lantern", "Cy Placeholder", 2031) :
+				stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM), whom);
+		added = ask(fx, "POST", paths[i], token, body);
+		if (added.status != 200)
+			g_printerr("%s: answer %u: %s\n", paths[i], added.status, added.body);
+		g_assert_cmpuint(added.status, ==, 200);
+		owner = Q("SELECT coalesce(added_by, '(nobody)') FROM %s", tables[i]);
+		g_assert_cmpstr(owner, ==, expected);
+		by = Q("SELECT coalesce(by_user, '(nobody)') FROM %s WHERE kind = 'added' ORDER BY id LIMIT 1", events[i]);
+		g_assert_cmpstr(by, ==, expected);
+	}
+	axis_secret_free(token);
+}
+
+/* A character that turns the direction of text around, so that a reader of
+ * the history sees another order than the one stored: refused, on every add. */
+static void
+test_for_bidi(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const turns[] = { "\\u202e", "\\u202a", "\\u2066", "\\u2069", "\\u200f", "\\u061c" };
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autofree gchar *album_body = g_strdup_printf("{\"title_id\": %" G_GINT64_FORMAT ", \"for\": \"a\\u202eb\"}", album);
+	g_auto(AxisTestReply) refused_album = { 0 };
+	guint i;
+
+	axis_test_requests_set_defaults(fx->r);
+	set_music_defaults(fx);
+	for (i = 0; i < G_N_ELEMENTS(turns); i++) {
+		g_autofree gchar *body = g_strdup_printf("{\"tmdb_id\": " AXIS_TEST_REQUESTS_ORCHARD ", \"for\": \"a%sb\"}",
+			turns[i]);
+		g_auto(AxisTestReply) refused = { 0 };
+		g_autoptr(JsonParser) parser = NULL;
+
+		refused = post(fx, "/api/v1/movies", body);
+		assert_error(&refused, 400, "invalid");
+		g_assert_cmpstr(json_object_get_string_member(root_of(&refused, &parser), "field"), ==, "for");
+	}
+	refused_album = post(fx, "/api/v1/albums", album_body);
+	assert_error(&refused_album, 400, "invalid");
+	g_assert_cmpint(N("SELECT (SELECT count(*) FROM movie) + (SELECT count(*) FROM music_album)"), ==, 0);
+}
+
+/* No album can be closed to requests, so add_album has no such refusal. */
+static void
+test_album_closed(Fixture *fx, gconstpointer data)
+{
+	gint64 album = stored_album(fx, "Lanterns Over Copperfen", MADE_ALBUM);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(axis_requests_set_title_closed(fx->r->requests, album, TRUE, "root", &error));
+	g_assert_nonnull(error);
+}
+
+/* A film search for the @n-th made-up words. */
+static guint
+search_film(
+	Fixture      *fx,
+	const gchar  *token,
+	guint         n,
+	gint64       *wait
+){
+	g_autofree gchar *path = g_strdup_printf("/api/v1/titles?kind=movie&query=saltmere+%u", n);
+	g_auto(AxisTestReply) reply = ask(fx, "GET", path, token, NULL);
+
+	if (reply.status != 200) {
+		g_autoptr(JsonParser) parser = NULL;
+
+		assert_error(&reply, 429, "token-limit");
+		*wait = json_object_get_int_member(root_of(&reply, &parser), "wait");
+	}
+	return reply.status;
+}
+
+/* Scenarios: The thirty-first search of a minute; A search answered from what
+ * Axis holds.  (The API's clock stands still, so that the minute does not
+ * pass.) */
+static void
+test_search_budget(Fixture *fx, gconstpointer data)
+{
+	const gint64 start = g_get_monotonic_time();
+	gchar *third = make_token(fx, "third", AXIS_API_SCOPE_READ);
+	g_auto(AxisTestReply) kinds = { 0 };
+	gint64 wait = 0;
+	guint asked;
+	guint i;
+
+	axis_api_freeze_clock(fx->api, start);
+	for (i = 0; i < 30; i++)
+		g_assert_cmpuint(search_film(fx, fx->reader, i, &wait), ==, 200);
+	asked = axis_test_plex_n_requests(fx->r->fa->api);
+	g_assert_cmpuint(search_film(fx, fx->reader, 30, &wait), ==, 429);
+	g_assert_cmpint(wait, ==, 60);
+	/* What the budget refuses asks nobody and costs the token's 300 calls
+	 * nothing. */
+	for (i = 0; i < 280; i++)
+		g_assert_cmpuint(search_film(fx, fx->reader, 30, &wait), ==, 429);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->r->fa->api), ==, asked);
+	kinds = ask(fx, "GET", "/api/v1/titles/kinds", fx->reader, NULL);
+	g_assert_cmpuint(kinds.status, ==, 200);
+	/* Another token's own budget; what Axis saved is answered from there, and
+	 * counts nothing. */
+	for (i = 0; i < 5; i++)
+		g_assert_cmpuint(search_film(fx, fx->token, 0, &wait), ==, 200);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->r->fa->api), ==, asked);
+	for (i = 0; i < 30; i++)
+		g_assert_cmpuint(search_film(fx, fx->token, 100 + i, &wait), ==, 200);
+	/* All tokens together have asked 60 times. */
+	g_assert_cmpuint(search_film(fx, third, 200, &wait), ==, 429);
+	/* The minute is over. */
+	axis_api_freeze_clock(fx->api, start + 60 * G_USEC_PER_SEC);
+	g_assert_cmpuint(search_film(fx, third, 200, &wait), ==, 200);
+	g_assert_cmpuint(search_film(fx, fx->reader, 30, &wait), ==, 200);
+	axis_secret_free(third);
+}
+
+/* A search of albums that joins one under way is not counted, and one that
+ * asks MusicBrainz is. */
+static void
+test_search_budget_album(Fixture *fx, gconstpointer data)
+{
+	Racer racers[2] = { { 0 } };
+	gint64 wait = 0;
+	guint i;
+
+	for (i = 0; i < 2; i++) {
+		racers[i].method = "GET";
+		racers[i].path = "/api/v1/titles?kind=album&query=saltmere";
+		racers[i].token = fx->reader;
+	}
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_api_freeze_clock(fx->api, g_get_monotonic_time());
+	for (i = 0; i < 28; i++)
+		g_assert_cmpuint(search_film(fx, fx->reader, i, &wait), ==, 200);
+	axis_test_musicbrainz_hanging(fx->mb, 20);
+	run_race(fx, racers, 2, 0);
+	for (i = 0; i < 2; i++)
+		g_assert_cmpuint(racers[i].status, ==, 200);
+	/* 28 films and one album: one is left. */
+	g_assert_cmpuint(search_film(fx, fx->reader, 28, &wait), ==, 200);
+	g_assert_cmpuint(search_film(fx, fx->reader, 29, &wait), ==, 429);
+}
+
+/* Scenario: Album searches wait for MusicBrainz.  Four of them while it does
+ * not answer, and another call of another token: two are told stale at once,
+ * so that the API's other two threads answer. */
+static void
+test_threads(Fixture *fx, gconstpointer data)
+{
+	Racer racers[5] = { { 0 } };
+	static const gchar *const paths[] = {
+		"/api/v1/titles?kind=album&query=saltmere+one", "/api/v1/titles?kind=album&query=saltmere+two",
+		"/api/v1/titles?kind=album&query=saltmere+three", "/api/v1/titles?kind=album&query=saltmere+four",
+		"/api/v1/titles/kinds"
+	};
+	guint at_once = 0;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_test_musicbrainz_hanging(fx->mb, 20);
+	for (i = 0; i < 5; i++) {
+		racers[i].method = "GET";
+		racers[i].path = paths[i];
+		racers[i].token = i < 4 ? fx->reader : fx->token;
+	}
+	run_race(fx, racers, 5, 500);
+	for (i = 0; i < 4; i++) {
+		g_assert_cmpuint(racers[i].status, ==, 200);
+		/* (One that waits does so for a second and a half.) */
+		if (racers[i].took_ms < 1500)
+			at_once++;
+	}
+	g_test_message("%u of 4 were answered at once; the other token's call took %" G_GINT64_FORMAT " ms", at_once,
+		racers[4].took_ms);
+	g_assert_cmpuint(at_once, ==, 2);
+	g_assert_cmpuint(racers[4].status, ==, 200);
+	g_assert_cmpint(racers[4].took_ms, <, 1000);
+}
+
+typedef struct
+{
+	Fixture     *fx;
+	const gchar *words;
+	guint        after_ms;	/* it begins so much later */
+} Background;
+
+/* A look-up of the Music module's own, in the background. */
+static gpointer
+look_up(gpointer user_data)
+{
+	Background *work = user_data;
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_usleep(work->after_ms * 1000);
+	g_assert_true(axis_meta_music_find_artists(work->fx->r->meta, work->words, FALSE, NULL, &artists, NULL, &error));
+	g_assert_no_error(error);
+	return NULL;
+}
+
+/* Scenario: Music works in the background.  One look-up of Music is out, a
+ * client searches for an album, and only then a second look-up of Music
+ * comes: it is sent before the client's all the same. */
+static void
+test_album_last(Fixture *fx, gconstpointer data)
+{
+	Background first = { fx, "Bo Sample", 0 };
+	Background second = { fx, "Ann Example", 500 };
+	g_auto(AxisTestReply) found = { 0 };
+	const guint before = axis_test_musicbrainz_requests(fx->mb);
+	const gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	g_autofree gchar *asked = NULL;
+	const gchar *music;
+	const gchar *client;
+	GThread *one;
+	GThread *two;
+
+	axis_test_musicbrainz_slow(fx->mb, 1, 1500);
+	one = g_thread_new("first", look_up, &first);
+	while (axis_test_musicbrainz_requests(fx->mb) == before) {
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(10000);
+	}
+	two = g_thread_new("second", look_up, &second);
+	found = ask(fx, "GET", "/api/v1/titles?kind=album&query=copperfen+nights", fx->reader, NULL);
+	g_assert_cmpuint(found.status, ==, 200);
+	g_thread_join(one);
+	g_thread_join(two);
+	while (axis_test_musicbrainz_requests(fx->mb) < before + 3) {
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(10000);
+	}
+	asked = axis_test_plex_transcript(fx->mb->api);
+	music = strstr(asked, "Example");
+	client = strstr(asked, "ights");
+	g_assert_nonnull(music);
+	g_assert_nonnull(client);
+	g_assert_true(music < client);
+}
+
+/* Scenario: A provider that does not answer: no error, no titles, stale. */
+static void
+test_provider_down(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisTestReply) reply = { 0 };
+	g_autoptr(GBytes) bytes = g_bytes_new_static("{}", 2);
+	g_autoptr(JsonParser) parser = NULL;
+	JsonObject *root;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_test_plex_route_full(fx->r->fa->api, "/search/film", 500, "application/json", bytes, NULL);
+	reply = get(fx, "/api/v1/titles?kind=movie&query=nothing+stored");
+	g_assert_cmpuint(reply.status, ==, 200);
+	root = root_of(&reply, &parser);
+	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(root, "titles")), ==, 0);
+	g_assert_true(json_object_get_boolean_member(root, "stale"));
+}
+
+/* A series read long ago whose provider does not answer: what is stored, and
+ * the answer says so. */
+static void
+test_season_unanswered(Fixture *fx, gconstpointer data)
+{
+	gint64 series = axis_test_requests_title(fx->r, AXIS_META_KIND_SERIES, AXIS_TEST_REQUESTS_HARBOUR);
+	g_autofree gchar *path = g_strdup_printf("/api/v1/titles/%" G_GINT64_FORMAT, series);
+	g_autoptr(GBytes) bytes = g_bytes_new_static("{}", 2);
+	g_auto(AxisTestReply) fresh = { 0 };
+	g_auto(AxisTestReply) old = { 0 };
+	g_autoptr(JsonParser) parser = NULL;
+	g_autoptr(JsonParser) parser_old = NULL;
+	JsonObject *root;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	fresh = get(fx, path);
+	g_assert_cmpuint(fresh.status, ==, 200);
+	g_assert_false(json_object_get_boolean_member(root_of(&fresh, &parser), "stale"));
+	N("UPDATE meta_title SET fetched_at = now() - interval '400 days', detail_fetched_at = now() - interval '400 days'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", series);
+	axis_test_plex_route_full(fx->r->fa->api, "/title/series/" AXIS_TEST_REQUESTS_HARBOUR, 500, "application/json", bytes,
+		NULL);
+	old = get(fx, path);
+	g_assert_cmpuint(old.status, ==, 200);
+	root = root_of(&old, &parser_old);
+	g_assert_true(json_object_get_boolean_member(root, "stale"));
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(root, "title"), "latest_season"), >, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -696,5 +1462,26 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/api-search/album", Fixture, NULL, test_album);
 	AXIS_TEST_ADD_DB_CASE("/api-search/for", Fixture, NULL, test_for);
 	AXIS_TEST_ADD_DB_CASE("/api-search/module-off", Fixture, NULL, test_module_off);
+	AXIS_TEST_ADD_DB_CASE("/api-search/for-album", Fixture, NULL, test_for_album);
+	AXIS_TEST_ADD_DB_CASE("/api-search/for-book", Fixture, NULL, test_for_book);
+	AXIS_TEST_ADD_DB_CASE("/api-search/for-longest", Fixture, NULL, test_for_longest);
+	AXIS_TEST_ADD_DB_CASE("/api-search/for-bidi", Fixture, NULL, test_for_bidi);
+	AXIS_TEST_ADD_DB_CASE("/api-search/repeat-at-limit", Fixture, NULL, test_repeat_at_limit);
+	AXIS_TEST_ADD_DB_CASE("/api-search/counts", Fixture, NULL, test_counts);
+	AXIS_TEST_ADD_DB_CASE("/api-search/import-folder", Fixture, NULL, test_import_folder);
+	AXIS_TEST_ADD_DB_CASE("/api-search/album-kept", Fixture, NULL, test_album_kept);
+	AXIS_TEST_ADD_DB_CASE("/api-search/album-starts", Fixture, NULL, test_album_starts);
+	AXIS_TEST_ADD_DB_CASE("/api-search/album-closed", Fixture, NULL, test_album_closed);
+	AXIS_TEST_ADD_DB_CASE("/api-search/races", Fixture, NULL, test_races);
+	AXIS_TEST_ADD_DB_CASE("/api-search/race-alike", Fixture, NULL, test_race_alike);
+	AXIS_TEST_ADD_DB_CASE("/api-search/adult-late", Fixture, NULL, test_adult_late);
+	AXIS_TEST_ADD_DB_CASE("/api-search/season-old", Fixture, NULL, test_season_old);
+	AXIS_TEST_ADD_DB_CASE("/api-search/search-budget", Fixture, NULL, test_search_budget);
+	AXIS_TEST_ADD_DB_CASE("/api-search/season-unanswered", Fixture, NULL, test_season_unanswered);
+	AXIS_TEST_ADD_DB_CASE("/api-search/search-budget-album", Fixture, NULL, test_search_budget_album);
+	AXIS_TEST_ADD_DB_CASE("/api-search/album-last", Fixture, NULL, test_album_last);
+	AXIS_TEST_ADD_DB_CASE("/api-search/threads", Fixture, NULL, test_threads);
+	AXIS_TEST_ADD_DB_CASE("/api-search/join", Fixture, NULL, test_join);
+	AXIS_TEST_ADD_DB_CASE("/api-search/provider-down", Fixture, NULL, test_provider_down);
 	return g_test_run();
 }
