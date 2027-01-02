@@ -1376,6 +1376,86 @@ test_usenet_folder_removed(Fixture *fx, gconstpointer data)
 	usenet_job_clear(&job);
 }
 
+/* A film's file hardlinked: a large file beside it that the import did not
+ * take, which would keep an album's folder (test-music-leftovers,
+ * /music/review293/hardlink-iso), goes with the film's. */
+static void
+test_usenet_folder_large_file(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *iso = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "Bonus disc.iso", NULL);
+	UsenetJob job;
+
+	write_media(iso, "not media", 1024, 4);
+	g_assert_cmpint(truncate(iso, (off_t)600 * 1024 * 1024), ==, 0);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted, with the 8 files and folders the client left in it");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
+/* A file without an extension beside a film's hardlinked file, which would keep
+ * an album's folder (/music/review293c/hardlink-bare), goes with the film's. */
+static void
+test_usenet_folder_bare_file(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *bare = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "b1946ac92492d2347c6235b4d2611184",
+		NULL);
+	UsenetJob job;
+
+	(void)data;
+	write_media(bare, "not media", 1024, 4);
+	g_assert_cmpint(truncate(bare, (off_t)1024 * 1024), ==, 0);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted, with the 8 files and folders the client left in it");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
+/* A film's folder that is not named as the download, and in which another
+ * download of Axis's was recorded once, goes as before: an album's would stay
+ * (/music/review293b/folder/ and hardlink-other). */
+static void
+test_usenet_folder_other_name(Fixture *fx, gconstpointer data)
+{
+	UsenetJob job;
+
+	usenet_imported(fx, TRUE, &job);
+	g_free(q(fx, "UPDATE download SET release_name = 'Made.Up.Name' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		job.download));
+	g_free(q(fx, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name, module,"
+		" state, volume_id, rel_path, finished_at, folder_removal) VALUES (%" G_GINT64_FORMAT ", 'SABnzbd', 'other-ref',"
+		" 'usenet', 'file', 'Made.Up.Other', 'movies', 'removed', %" G_GINT64_FORMAT ", 'downloads/axis/" LANTERN_RELEASE
+		"/other', now(), 'left') RETURNING id", fx->client_id, fx->volume_id));
+	cleanup(fx);
+	assert_folder(fx, job.id, "done", "was deleted");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
+/* A film's file, hardlinked or moved (@data): a small archive beside it, which
+ * would keep an album's folder (/music/review293b/hardlink-small-zip and
+ * move-small-zip, test-music-leftovers), goes with the film's. */
+static void
+test_usenet_folder_archive(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *rar = g_build_filename(fx->downloads, "axis", LANTERN_RELEASE, "Bonus disc.part01.rar", NULL);
+	UsenetJob job;
+
+	set(fx, AXIS_IMPORT_SETTING_TAKE, data);
+	write_media(rar, "not media", 1024, 4);
+	usenet_imported(fx, FALSE, &job);
+	assert_qf(fx, data, "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, job.id);
+	assert_folder(fx, job.id, "done", "was deleted");
+	g_assert_false(g_file_test(job.dir, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(job.placed, G_FILE_TEST_IS_REGULAR));
+	usenet_job_clear(&job);
+}
+
 /* Spec (import): never while storage is read-only or the volume is offline:
  * the folder waits, the page says why, and the hourly cleanup deletes it once
  * it can.  And it waits for the client's removal first. */
@@ -6905,6 +6985,11 @@ test_files_gone_during_and_after(Fixture *fx, gconstpointer data)
 	assert_removal(fx, job.id, "kept", NULL);
 	g_assert_cmpuint((guint)stat_of(job.placed).st_nlink, ==, 1);
 	g_assert_true(axis_test_download_fake_has(fx->fake, TOR_REF));
+	/* (What is said of a song that was copied is said of no film.) */
+	exec(fx, "UPDATE import_file SET inode = inode + 1 WHERE role = 'film'");
+	exec(fx, "UPDATE import SET folder_removal = NULL, folder_removal_text = NULL WHERE folder_removal = 'gone'");
+	cleanup(fx);
+	assert_folder(fx, job.id, "gone", "The library's files are separate names of them and are in place");
 	torrent_job_clear(&job);
 }
 
@@ -9841,6 +9926,13 @@ main(int argc, char **argv)
 	ADD("/import/torrent-removed-in-library", test_torrent_removed_in_library);
 	ADD("/import/torrent-seed", test_torrent_seed);
 	ADD("/import/usenet-folder/removed", test_usenet_folder_removed);
+	ADD("/import/usenet-folder/removed-large-file", test_usenet_folder_large_file);
+	ADD("/import/usenet-folder/removed-bare-file", test_usenet_folder_bare_file);
+	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-hardlink", Fixture, AXIS_IMPORT_TAKE_HARDLINK,
+		test_usenet_folder_archive);
+	AXIS_TEST_ADD_DB_CASE("/import/usenet-folder/removed-archive-move", Fixture, AXIS_IMPORT_TAKE_MOVE,
+		test_usenet_folder_archive);
+	ADD("/import/usenet-folder/removed-other-name", test_usenet_folder_other_name);
 	ADD("/import/usenet-folder/waits", test_usenet_folder_waits);
 	ADD("/import/usenet-folder/rules", test_usenet_folder_rules);
 	ADD("/import/usenet-folder/revisited", test_usenet_folder_revisited);

@@ -938,6 +938,47 @@ in_list(
 	return FALSE;
 }
 
+/*
+ * What may go with an album's download folder though the import did not take
+ * it (axis-import-folder.c): every other file keeps the folder.  The one list
+ * of it, by the last extension in any case; guide page 05 repeats it.  Nothing
+ * on it holds music: what may (a video, a PDF, an archive, a disc image, a
+ * song of a format that Axis does not import, a name without an extension) is
+ * left out on purpose, and a kind that is not sure to be harmless is not added.
+ */
+static const gchar *const album_leftover_extensions[] = {
+	/* Pictures: the cover and the scans. */
+	".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+	/* Texts and sidecars: notes, the rip's log and cue sheet, play lists,
+	 * checksums, lyrics, links. */
+	".nfo", ".txt", ".log", ".cue", ".m3u", ".m3u8", ".sfv", ".md5", ".accurip", ".ffp", ".lrc", ".url",
+	/* Usenet's own. */
+	".par2", ".nzb",
+	NULL
+};
+
+guint64
+axis_import_album_leftover_max(
+	const gchar *name,
+	gsize        length
+){
+	g_autofree gchar *ext = NULL;
+	g_autofree gchar *lower = NULL;
+
+	if (name == NULL || length == 0 || memchr(name, '\0', length) != NULL)
+		return 0;
+	/* What a desktop leaves: first, for "._cover.jpg" is a Mac's. */
+	if (length > 2 && name[0] == '.' && name[1] == '_')
+		return AXIS_IMPORT_ALBUM_LITTER_MAX_BYTES;
+	lower = lower_ascii(name, length);
+	if (strcmp(lower, ".ds_store") == 0 || strcmp(lower, "desktop.ini") == 0)
+		return AXIS_IMPORT_ALBUM_LITTER_MAX_BYTES;
+	if (strcmp(lower, "thumbs.db") == 0)
+		return AXIS_IMPORT_ALBUM_THUMBS_MAX_BYTES;
+	ext = axis_import_extension(name, length);
+	return in_list(ext, album_leftover_extensions) ? AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES : 0;
+}
+
 static const gchar *const video_extensions[] = {
 	".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".mts", ".mpg", ".mpeg", ".vob", ".webm",
 	".flv", ".ogv", ".divx", ".xvid", ".mk3d", ".wtv", ".3gp", ".asf", NULL

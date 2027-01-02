@@ -1106,6 +1106,189 @@ test_remove_folder(Fixture *fx, gconstpointer data)
 	g_assert_true(g_file_test(deep, G_FILE_TEST_IS_DIR));
 }
 
+/* The judge of the survey below: everything goes but "Kept.song". */
+static gboolean
+survey_judge(
+	const gchar       *path,
+	const gchar       *name,
+	const struct stat *st,
+	gpointer           data
+){
+	(void)st;
+	g_string_append_printf(data, "%s;", path);
+	return strcmp(name, "Kept.song") != 0;
+}
+
+/* Spec (storage-volumes): the removal of a folder name by name.  Only what the
+ * survey saw goes, each name while it is the same file; what came after, and
+ * the folder it is in, stays; what the judge refuses, a link, or more folders
+ * than are held open refuse the whole folder; and nothing is removed once
+ * storage is read-only. */
+static void
+test_remove_surveyed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(AxisVolumeSurvey) survey = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GString) asked = g_string_new(NULL);
+	g_autofree gchar *job = NULL;
+	g_autofree gchar *below = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *late = NULL;
+	g_autofree gchar *where = NULL;
+	AxisVolumeSurveyOutcome found;
+	AxisVolumeFolderOutcome outcome;
+	guint removed = 0;
+	guint64 ino;
+	guint i;
+	gint dir;
+
+	(void)data;
+	if (fx->t == NULL)
+		return;
+	job = g_build_filename(fx->disk, "Downloads", "Some.Album", NULL);
+	below = g_build_filename(job, "Scans", NULL);
+	first = g_build_filename(job, "a.jpg", NULL);
+	second = g_build_filename(below, "b.jpg", NULL);
+	kept = g_build_filename(below, "Kept.song", NULL);
+	late = g_build_filename(below, "late.jpg", NULL);
+	axis_test_storage_mkdir(below);
+	axis_test_storage_write(first, "one");
+	axis_test_storage_write(second, "two");
+	ino = inode_of(job);
+	guard = guard_of(fx);
+	dir = open_dir(guard, "Downloads");
+
+	/* A file the judge refuses; a link, whatever it says. */
+	axis_test_storage_write(kept, "a song");
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_null(survey);
+	g_assert_cmpint(found, ==, AXIS_VOLUME_SURVEY_REFUSED);
+	g_assert_cmpstr(asked->str, ==, "Scans/Kept.song;");
+	g_assert_cmpint(unlink(kept), ==, 0);
+	g_assert_cmpint(symlink("a.jpg", late), ==, 0);
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_null(survey);
+	g_assert_cmpint(found, ==, AXIS_VOLUME_SURVEY_REFUSED);
+	g_assert_cmpint(unlink(late), ==, 0);
+
+	/* Another folder than the one looked at. */
+	g_assert_null(axis_volume_write_survey_folder(guard, dir, "Some.Album", ino + 1, survey_judge, asked, &found, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	g_clear_error(&error);
+
+	/* Storage made read-only between the halves: nothing goes. */
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(survey);
+	set_read_only(fx, TRUE);
+	g_assert_false(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+	g_clear_error(&error);
+	g_assert_cmpuint(removed, ==, 0);
+	g_assert_true(g_file_test(first, G_FILE_TEST_IS_REGULAR));
+	set_read_only(fx, FALSE);
+	close(dir);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+	g_clear_pointer(&guard, axis_volume_guard_release);
+	guard = guard_of(fx);
+	dir = open_dir(guard, "Downloads");
+
+	/* A file that came after the survey stays, and so do its folders. */
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	axis_test_storage_write(late, "late");
+	g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_NOT_EMPTY);
+	g_assert_cmpuint(removed, ==, 2);
+	g_assert_cmpstr(where, ==, "Scans/late.jpg");
+	g_assert_true(g_file_test(late, G_FILE_TEST_IS_REGULAR));
+	g_clear_pointer(&where, g_free);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* The same name and file, written to since: left. */
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(truncate(late, 100), ==, 0);
+	g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+	g_assert_cmpstr(where, ==, "Scans/late.jpg");
+	g_assert_true(g_file_test(late, G_FILE_TEST_IS_REGULAR));
+	g_clear_pointer(&where, g_free);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* A folder in it swapped for another, empty one: left, and so is what is
+	 * in the one that was moved away. */
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *aside = g_build_filename(fx->disk, "Downloads", "aside", NULL);
+
+		g_assert_cmpint(g_rename(below, aside), ==, 0);
+		axis_test_storage_mkdir(below);
+		g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+		g_assert_cmpstr(where, ==, "Scans");
+		g_assert_true(g_file_test(below, G_FILE_TEST_IS_DIR));
+		g_assert_cmpuint(removed, ==, 0);
+		g_free(late);
+		late = g_build_filename(aside, "late.jpg", NULL);
+		g_assert_true(g_file_test(late, G_FILE_TEST_IS_REGULAR));
+	}
+	g_clear_pointer(&where, g_free);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* The folder itself moved away: the same. */
+	axis_test_storage_write(second, "two");
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *rescued = g_build_filename(fx->disk, "Downloads", "rescued", NULL);
+
+		g_assert_cmpint(g_rename(job, rescued), ==, 0);
+		g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+		g_assert_cmpuint(removed, ==, 0);
+		g_assert_cmpstr(where, ==, "");
+		g_assert_cmpint(g_rename(rescued, job), ==, 0);
+		g_assert_true(g_file_test(second, G_FILE_TEST_IS_REGULAR));
+	}
+	g_clear_pointer(&where, g_free);
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* All of it. */
+	axis_test_storage_write(second, "two");
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", ino, survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_REMOVED);
+	g_assert_cmpuint(removed, ==, 2);
+	g_assert_null(where);
+	g_assert_false(g_file_test(job, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&survey, axis_volume_survey_free);
+
+	/* More folders than a survey holds open. */
+	for (i = 0; i < AXIS_VOLUME_SURVEY_FOLDERS; i++) {
+		g_autofree gchar *one = g_strdup_printf("%s/%03u", job, i);
+
+		axis_test_storage_mkdir(one);
+	}
+	survey = axis_volume_write_survey_folder(guard, dir, "Some.Album", inode_of(job), survey_judge, asked, &found, &error);
+	g_assert_no_error(error);
+	g_assert_null(survey);
+	g_assert_cmpint(found, ==, AXIS_VOLUME_SURVEY_TOO_BIG);
+	close(dir);
+}
+
 static AxisVolumeFolderOutcome
 remove_empty_folder(
 	Fixture     *fx,
@@ -4466,6 +4649,7 @@ main(int argc, char **argv)
 	ADD("replaced-under-guard", test_replaced_under_guard);
 	ADD("in-place", test_in_place);
 	ADD("remove-folder", test_remove_folder);
+	ADD("remove-surveyed", test_remove_surveyed);
 	ADD("remove-empty-folder", test_remove_empty_folder);
 	ADD("remove-file", test_remove_file);
 	ADD("remove-since", test_remove_since);

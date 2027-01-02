@@ -55,6 +55,10 @@
  *    moved_identity()'s, and a disc's files go with the folder only when
  *    they are of a DVD disc folder whose every chosen title the import took.
  *
+ * An album's folder has rules of its own, the other way round (the section
+ * "An album's folder"): it goes only when everything in it is accounted for,
+ * and only what was accounted for is removed, name by name.
+ *
  * A rule that refuses is final: the folder is left, and the import says
  * which rule.  Storage read-only (the default), the volume offline or
  * mounted read-only, or the client not answering, is not a refusal: the
@@ -130,6 +134,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "download/axis-download-deluge.h"
 #include "library/axis-library-name.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-storage-path.h"
@@ -916,6 +921,9 @@ typedef struct
 	 * (Subject.dry): Axis deletes nothing of it itself. */
 	gboolean at_client;
 	gchar   *client_ref;
+	/* An album's import: album_folder() and album_file() decide and delete,
+	 * never what is a film's, an episode's or a book's. */
+	gboolean album;
 } Candidate;
 
 static void
@@ -1343,6 +1351,540 @@ int_at(
 	if (axis_db_result_is_null(rows, row, column) || !axis_db_result_get_int64(rows, row, column, &value))
 		return 0;
 	return value;
+}
+
+/* ── An album's folder ──────────────────────────────────────────── */
+
+/*
+ * An album's download folder goes only when Axis can account for everything in
+ * it.  Songs are small, have many formats and names, and may be hard to find
+ * again, so that no rule of what keeps a folder names them all; here
+ * everything does, but for what is known:
+ *
+ *  - a song the import filed, at its place, with the inode and the size the
+ *    import recorded, while the library has it where it was filed;
+ *  - a file of a few harmless kinds, of AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES at
+ *    most, and far less for what a desktop leaves
+ *    (axis_import_album_leftover_max(), the one table of them);
+ *  - a folder that holds only such files.
+ *
+ * Anything else (a song that was not taken, a file with no extension or one
+ * that is not in the table, a link) keeps the whole folder, and the page names
+ * the first.  What cannot be read, even once, is not passed over: the folder
+ * waits.  And only what the survey accounted for is removed, each name while it
+ * is still that file, and each folder only when it is empty by then
+ * (axis_volume_write_survey_folder(), axis_volume_write_remove_surveyed()).
+ */
+
+/*
+ * Whether the library has a file at the place the import recorded for it:
+ * in the folder @dest_dir of the root at @root_path of @volume, the name
+ * @dest_name (each as stored), a regular file with the inode @dest_inode and
+ * the size @size (one written over in place keeps its inode), reached without
+ * a link or another filesystem.  1 yes; 0 no; -1 no such
+ * place was recorded; -3 it cannot be looked at now: the volume is away, or a
+ * folder or the file cannot be opened or read, if only this once.
+ */
+static gint
+library_file_there(
+	AxisImport  *self,
+	gint64       volume,
+	const gchar *root_path,
+	const gchar *dest_dir,
+	const gchar *dest_name,
+	gint64       dest_inode,
+	gint64       size
+){
+	g_autoptr(AxisVolumeGuard) reader = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autoptr(GString) dir_bytes = NULL;
+	g_autoptr(GString) name_bytes = NULL;
+	g_auto(GStrv) parts = NULL;
+	struct stat st;
+	guint64 dev;
+	gint current;
+	gint result;
+	guint k;
+
+	if (dest_inode <= 0 || dest_dir == NULL || dest_name == NULL || !axis_library_name_decode(dest_dir, &dir_bytes) ||
+	    !axis_library_name_decode(dest_name, &name_bytes) || name_bytes->len == 0 ||
+	    memchr(dir_bytes->str, '\0', dir_bytes->len) != NULL || memchr(name_bytes->str, '\0', name_bytes->len) != NULL)
+		return -1;
+	reader = axis_volume_guard_acquire(self->storage, volume, AXIS_VOLUME_INTENT_READ, NULL);
+	if (reader == NULL)
+		return -3;
+	dev = axis_volume_guard_get_dev(reader);
+	current = axis_volume_guard_open_dir(reader, root_path != NULL ? root_path : "", &local);
+	if (current < 0)
+		return g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+			g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY) ||
+			g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED) ||
+			g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID) ? 0 : -3;
+	parts = g_strsplit(dir_bytes->str, "/", 140);
+	for (k = 0; parts[k] != NULL; k++) {
+		gint next;
+		gint err;
+
+		if (parts[k][0] == '\0')
+			continue;
+		next = openat(current, parts[k], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+		err = errno;
+		close(current);
+		if (next < 0)
+			return err == ENOENT || err == ENOTDIR || err == ELOOP ? 0 : -3;
+		current = next;
+		if (fstat(current, &st) != 0 || (guint64)st.st_dev != dev) {
+			close(current);
+			return 0;
+		}
+	}
+	if (fstatat(current, name_bytes->str, &st, AT_SYMLINK_NOFOLLOW) != 0)
+		result = errno == ENOENT || errno == ENOTDIR ? 0 : -3;
+	else
+		result = S_ISREG(st.st_mode) && (guint64)st.st_ino == (guint64)dest_inode && (gint64)st.st_size == size &&
+			(guint64)st.st_dev == dev ? 1 : 0;
+	close(current);
+	return result;
+}
+
+/* @name for comparing a folder's name with a release's: lower case, without
+ * the ASCII characters that are neither a letter nor a digit, which a client
+ * replaces or drops in a folder's name.  Other characters are kept as they
+ * are. */
+static gchar *
+plain_name(const gchar *name)
+{
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = name; *p != '\0'; p++) {
+		if ((guchar)*p >= 0x80 || g_ascii_isalnum(*p))
+			g_string_append_c(out, g_ascii_tolower(*p));
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* Whether the folder @folder is named as the release @release, as a client
+ * names a job's folder: SABnzbd adds ".1" and up to a name that is taken. */
+static gboolean
+named_as_release(
+	const gchar *folder,
+	const gchar *release
+){
+	g_autofree gchar *theirs = NULL;
+	g_autofree gchar *whole = NULL;
+	gsize end = strlen(folder);
+
+	if (release == NULL)
+		return FALSE;
+	if (strcmp(folder, release) == 0)
+		return TRUE;
+	theirs = plain_name(release);
+	whole = plain_name(folder);
+	if (theirs[0] == '\0')
+		return FALSE;
+	if (strcmp(whole, theirs) == 0)
+		return TRUE;
+	while (end > 0 && g_ascii_isdigit(folder[end - 1]))
+		end--;
+	if (end > 1 && folder[end] != '\0' && strlen(folder + end) <= 3 && folder[end - 1] == '.') {
+		g_autofree gchar *stem = g_strndup(folder, end - 1);
+		g_autofree gchar *plain = plain_name(stem);
+
+		return strcmp(plain, theirs) == 0;
+	}
+	return FALSE;
+}
+
+/*
+ * Whether the folder @target names can be told to be the own folder of the
+ * download of an album, and of no other download.  The rules of the place say
+ * only where it is: the folder the client reported, or the first part beneath
+ * the category's folder as the client names that now.  That part is a folder
+ * of many downloads when the category's folder became one further up since the
+ * job finished (before its import, or after it), and when the client sorts its
+ * jobs into folders (an artist's); and a torrent's reported folder is one that
+ * others use when qBittorrent was told to make no folder for it and its files
+ * share one ("FLAC"), or its folder was renamed there.  So:
+ *
+ *  - never the folder around a file that the import took alone: it looked at
+ *    nothing of that folder;
+ *  - the folder has the release's name, which Axis gave a Usenet job and which
+ *    a torrent is listed by (named_as_release()).  Or, for a torrent of
+ *    Deluge's, the name of the torrent itself: Deluge's place for a torrent is
+ *    made of its save folder and that name (path_of() in
+ *    axis-download-deluge-parse.c), so the last part of the recorded place is
+ *    it.  qBittorrent's place is not made of the name, and the name is not
+ *    recorded;
+ *  - no other download was recorded in it or at it, whatever became of that
+ *    download, unless its files are known to be gone.  (Those still at a
+ *    client, and open imports, were asked about before: neighbours() and
+ *    client_places().)
+ *
+ * 1 it can; 0 it cannot (*@why); -2 with @error.
+ */
+static gint
+album_folder_own(
+	AxisImport                    *self,
+	const Candidate               *c,
+	const AxisImportFolderTarget  *target,
+	gint64                         volume,
+	gchar                        **why,
+	GError                       **error
+){
+	g_autoptr(AxisDbResult) kind = NULL;
+	g_autoptr(AxisDbResult) others = NULL;
+	g_autofree gchar *client = axis_import_int_text(c->client_id);
+	g_autofree gchar *download = axis_import_int_text(c->download_id);
+	g_autofree gchar *v = axis_import_int_text(volume);
+	g_autofree gchar *name = g_path_get_basename(target->path);
+	g_autofree gchar *reported = g_path_get_basename(c->client_path);
+	const gchar *params[3];
+	gboolean named = named_as_release(name, c->release_name);
+
+	*why = NULL;
+	if (target->inner != NULL && target->inner[0] != '\0') {
+		*why = g_strdup("the import took the one file its client reported, not the job's folder around it, so Axis "
+			"recorded nothing of that folder to tell it is still the one imported from");
+		return 0;
+	}
+	if (!named && c->torrent && strcmp(reported, name) == 0) {
+		params[0] = client;
+		params[1] = AXIS_DOWNLOAD_DELUGE_NAME;
+		if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download_client WHERE id = $1::bigint AND kind = $2::text", 2,
+		        params, &kind, error))
+			return -2;
+		named = axis_db_result_get_n_rows(kind) > 0;
+	}
+	if (!named) {
+		*why = g_strdup_printf("it is not named as the download is (%s), so it may be a folder that other downloads "
+			"share, and Axis cannot tell that it is this download's alone", c->release_name != NULL ? c->release_name :
+			"its name is not known");
+		return 0;
+	}
+	params[0] = v;
+	params[1] = download;
+	params[2] = target->path;
+	if (!axis_db_pool_exec(self->pool, "SELECT d.release_name FROM download d WHERE d.volume_id = $1::bigint"
+	        " AND d.id <> $2::bigint AND (d.rel_path = $3::text OR starts_with(d.rel_path, $3::text || '/'))"
+	        " AND coalesce(d.folder_removal, '') NOT IN ('done', 'gone')"
+	        " AND NOT EXISTS (SELECT 1 FROM import j WHERE j.download_id = d.id AND (j.folder_removal IN ('done', 'gone')"
+	        /* (A torrent's client deleted its files with it.) */
+	        "  OR (d.protocol = 'torrent' AND j.client_removal = 'done' AND j.folder_removal IS NULL)))"
+	        " ORDER BY d.id LIMIT 1", 3, params, &others, error))
+		return -2;
+	if (axis_db_result_get_n_rows(others) > 0) {
+		*why = g_strdup_printf("another download of Axis's (%s) had its files in it, and may have them there still",
+			axis_db_result_get_text(others, 0, 0));
+		return 0;
+	}
+	return 1;
+}
+
+typedef struct
+{
+	guint64  inode;
+	guint64  size;
+	gboolean filed;	/* in the library from this import, and left in the download */
+	gboolean taken_out;	/* moved into the library: what is at its place is another */
+} AlbumSong;
+
+/* What the import recorded of an album's songs, and what the look through its
+ * folder found. */
+typedef struct
+{
+	AxisDbResult *rows;
+	GHashTable   *songs;	/* stored path in the folder: AlbumSong */
+	guint         filed;	/* songs the import filed in the library */
+	guint         seen;	/* of those, still in the download as they were */
+	gchar        *refused;	/* why a file in the folder keeps it */
+} Album;
+
+static void
+album_clear(Album *album)
+{
+	g_clear_pointer(&album->rows, axis_db_result_free);
+	g_clear_pointer(&album->songs, g_hash_table_unref);
+	g_clear_pointer(&album->refused, g_free);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Album, album_clear)
+
+/*
+ * Reads the songs the import took.  One is filed when its row has its library
+ * file: a song that an earlier run was to file and could not, and that the
+ * album then no longer wanted, keeps its role on its row.  After a move a filed
+ * song is not in the download any more, and a file at its place is another (or
+ * the one that a move across volumes kept, which may be the one copy left).
+ * Nor is a song filed whose download's file is recorded as kept, in any mode:
+ * its copy in the library is not known to be on the disk.
+ */
+static gboolean
+album_read(
+	AxisImport       *self,
+	const Candidate  *c,
+	Album            *album,
+	GError          **error
+){
+	g_autofree gchar *id = axis_import_int_text(c->import_id);
+	const gchar *params[1];
+	guint i;
+
+	album->songs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT f.path, f.inode, f.size, CASE WHEN i.mode IN ('move', 'move_copy') THEN"
+	        " coalesce(f.source_state IN ('moved', 'deleted', 'gone'), false) ELSE f.library_file_id IS NOT NULL"
+	        " AND coalesce(f.source_state, '') <> 'kept' END, f.source_state, f.dest_dir, f.dest_name, f.dest_inode,"
+	        " r.volume_id, r.rel_path, coalesce(f.dest_size, f.size)"
+	        " FROM import_file f JOIN import i ON i.id = f.import_id LEFT JOIN library_root r ON r.id = i.root_id"
+	        " WHERE f.import_id = $1::bigint AND f.accepted AND f.role = 'track' ORDER BY f.position", 1, params,
+	        &album->rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(album->rows); i++) {
+		const gchar *path = axis_db_result_get_text(album->rows, i, 0);
+		gboolean filed = g_strcmp0(axis_db_result_get_text(album->rows, i, 3), "t") == 0;
+		AlbumSong *song;
+
+		if (filed)
+			album->filed++;
+		if (path == NULL)
+			continue;
+		song = g_new0(AlbumSong, 1);
+		song->inode = (guint64)int_at(album->rows, i, 1);
+		song->size = (guint64)int_at(album->rows, i, 2);
+		song->filed = filed && !c->moved;
+		song->taken_out = filed && c->moved;
+		g_hash_table_replace(album->songs, g_strdup(path), song);
+	}
+	return TRUE;
+}
+
+/* Whether every song the import filed is in the library where it was filed,
+ * the very file.  1 it is; 0 it is not (*@why); -3 the library cannot be looked
+ * at now (*@why). */
+static gint
+album_in_library(
+	AxisImport   *self,
+	const Album  *album,
+	gchar       **why
+){
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(album->rows); i++) {
+		const gchar *folder = axis_db_result_get_text(album->rows, i, 5);
+		const gchar *name = axis_db_result_get_text(album->rows, i, 6);
+		gint64 inode = int_at(album->rows, i, 7);
+		gint there;
+
+		if (g_strcmp0(axis_db_result_get_text(album->rows, i, 3), "t") != 0)
+			continue;
+		there = library_file_there(self, int_at(album->rows, i, 8), axis_db_result_get_text(album->rows, i, 9), folder,
+			name, inode, int_at(album->rows, i, 10));
+		if (there == -3) {
+			*why = g_strdup("the library cannot be looked at, to see that the songs the import filed are in place.");
+			return -3;
+		}
+		if (there == -1) {
+			*why = g_strdup("Axis did not record where in the library a song it filed went, so the download may hold "
+				"the only copy");
+			return 0;
+		}
+		/* (A rename keeps the download's very inode.) */
+		if (there == 0 || (g_strcmp0(axis_db_result_get_text(album->rows, i, 4), "moved") == 0 &&
+		    inode != int_at(album->rows, i, 1))) {
+			g_autofree gchar *stored = g_strconcat(folder, "/", name, NULL);
+			g_autofree gchar *shown = axis_library_name_display(stored);
+
+			*why = g_strdup_printf("the song the import filed in the library (%s) is not there as it was filed, so the "
+				"download may hold the only copy", shown);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* The AxisVolumeSurveyJudge of an album's folder (@data: its Album): a file is
+ * accounted for, or the album's refusal says which it is and why it stays. */
+static gboolean
+album_accounts(
+	const gchar       *path,
+	const gchar       *name,
+	const struct stat *st,
+	gpointer           data
+){
+	Album *album = data;
+	g_autoptr(GString) stored = g_string_new(NULL);
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *size = NULL;
+	const AlbumSong *song;
+	gboolean same;
+	const guint64 most = axis_import_album_leftover_max(name, strlen(name));
+
+	axis_library_name_encode(stored, path, strlen(path));
+	shown = axis_library_name_display(stored->str);
+	if (!S_ISREG(st->st_mode)) {
+		album->refused = g_strdup_printf("it holds %s (%s), and Axis deletes an album's folder only when it can "
+			"account for everything in it", S_ISLNK(st->st_mode) ? "a symbolic link" : "something that is not a file",
+			shown);
+		return FALSE;
+	}
+	song = g_hash_table_lookup(album->songs, stored->str);
+	same = song != NULL && song->inode != 0 && song->inode == (guint64)st->st_ino && song->size == (guint64)st->st_size;
+	if (same && song->filed) {
+		album->seen++;
+		return TRUE;
+	}
+	if (most > 0 && (guint64)st->st_size <= most)
+		return TRUE;
+	size = axis_size_format((guint64)st->st_size);
+	if (same && !song->taken_out)
+		album->refused = g_strdup_printf("it holds a song that the library does not have from this import (%s, %s), and "
+			"Axis deletes no folder with such a song in it", shown, size);
+	else if (most == AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES)
+		album->refused = g_strdup_printf("it holds a file larger than 20 MiB that the import did not take (%s, %s), and "
+			"Axis deletes no album's folder with such a file in it", shown, size);
+	else if (axis_import_audio_extension(name, strlen(name)))
+		album->refused = g_strdup_printf("it holds a song the import did not take (%s, %s), and Axis deletes no folder "
+			"with such a song in it", shown, size);
+	else
+		album->refused = g_strdup_printf("it holds a file the import did not take (%s, %s), which is none of the small "
+			"files that Axis deletes with an album's folder (pictures, notes, logs, cue sheets, play lists, checksums, "
+			"lyrics, par2 and nzb files)", shown, size);
+	return FALSE;
+}
+
+/*
+ * An album's folder, @last in @pfd, which is a folder on the guard's volume
+ * with @inode: every rule, and the removal.  What became of it is recorded
+ * here.  %FALSE with @error for the database.
+ */
+static gboolean
+album_folder(
+	AxisImport                    *self,
+	const Candidate               *c,
+	const AxisImportFolderTarget  *target,
+	gint64                         volume,
+	AxisVolumeGuard               *guard,
+	gint                           pfd,
+	const gchar                   *last,
+	guint64                        inode,
+	AxisImportCleanupReport       *report,
+	GError                       **error
+){
+	g_auto(Album) album = { NULL, NULL, 0, 0, NULL };
+	g_autoptr(AxisVolumeSurvey) survey = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *shown = NULL;
+	AxisVolumeSurveyOutcome found;
+	AxisVolumeFolderOutcome outcome;
+	guint removed = 0;
+	gint ok;
+
+	ok = album_folder_own(self, c, target, volume, &why, error);
+	if (ok == 1 && c->moved && c->source_inode == 0) {
+		why = g_strdup("Axis recorded nothing of the folder itself when it imported from it, so it cannot tell that it "
+			"is still the folder imported from");
+		ok = 0;
+	} else if (ok == 1 && c->moved && c->source_inode != inode) {
+		why = g_strdup("it is not the folder the import walked (another folder has its name now)");
+		ok = 0;
+	}
+	if (ok == 0)
+		return left(self, &c->who, why, error);
+	if (ok == -2 || !album_read(self, c, &album, error))
+		return FALSE;
+
+	/* Everything in it, or nothing goes. */
+	survey = axis_volume_write_survey_folder(guard, pfd, last, inode, album_accounts, &album, &found, &local);
+	if (survey == NULL && local != NULL) {
+		why = g_strdup_printf("not everything in it could be looked at: %s", local->message);
+		return waits(self, &c->who, c->torrent, why, error);
+	}
+	if (survey == NULL) {
+		if (found == AXIS_VOLUME_SURVEY_OTHER_FS)
+			why = g_strdup("another filesystem is mounted in it");
+		else if (found == AXIS_VOLUME_SURVEY_TOO_BIG)
+			why = g_strdup_printf("it holds more than %u files and folders, more than %u folders, or folders more than %u "
+				"deep, which is more than Axis accounts for", (guint)AXIS_VOLUME_FOLDER_ENTRIES,
+				(guint)AXIS_VOLUME_SURVEY_FOLDERS, (guint)AXIS_VOLUME_FOLDER_DEPTH);
+		return left(self, &c->who, why != NULL ? why : album.refused, error);
+	}
+	if (album.filed == 0)
+		return left(self, &c->who, "Axis recorded no song of it that it filed, to tell that it is still what it imported "
+			"from", error);
+	/* Linked or copied from, the songs are in it still: what tells that it is
+	 * the folder imported from. */
+	if (!c->moved && album.seen == 0)
+		return left(self, &c->who, "the songs Axis imported from it are not in it any more, so it may not be the folder "
+			"imported from", error);
+	/* Last of all, that the library has the songs. */
+	ok = album_in_library(self, &album, &why);
+	if (ok == -3)
+		return waits(self, &c->who, c->torrent, why, error);
+	if (ok == 0)
+		return left(self, &c->who, why, error);
+
+	axis_import_hook(self, "album_surveyed", c->import_id, 0);
+	if (!axis_volume_write_remove_surveyed(guard, survey, &outcome, &removed, &where, &local)) {
+		why = removed > 0 ? g_strdup_printf("it was partly deleted (%u files and folders) and then stopped: %s", removed,
+			local->message) : g_strdup(local->message);
+		return waits(self, &c->who, c->torrent, why, error);
+	}
+	if (outcome == AXIS_VOLUME_FOLDER_REMOVED) {
+		why = c->moved ?
+			g_strdup_printf("Its folder at the client (%s) was deleted, with the %u files and folders left in it that the "
+				"import did not take (a cover, a log and the like); the songs it took had been moved into the library.",
+				target->client_path, removed) :
+			g_strdup_printf("Its folder at the client (%s) was deleted, with the %u files and folders the %s left in it.",
+				target->client_path, removed, c->torrent ? "torrent" : "client");
+		if (report != NULL)
+			report->folders++;
+		return record(self, &c->who, "done", why, error);
+	}
+	if (where != NULL && where[0] != '\0') {
+		g_autoptr(GString) stored = g_string_new(NULL);
+
+		axis_library_name_encode(stored, where, strlen(where));
+		shown = axis_library_name_display(stored->str);
+	}
+	why = g_strdup_printf("%s while Axis deleted what it had accounted for (%s), so the folder stays with what is in it "
+		"now (%u files and folders of it were deleted)", outcome == AXIS_VOLUME_FOLDER_NOT_EMPTY ?
+		"something arrived in the folder" : "something in the folder changed", shown != NULL ? shown : "the folder itself",
+		removed);
+	return left(self, &c->who, why, error);
+}
+
+/*
+ * Whether an album's download that is one file, linked or copied from, may go:
+ * it is the song the import took (@st), which the library has where it was
+ * filed.  1 it may; 0 it may not (*@why); -2 with @error for the database; -3
+ * the library cannot be looked at now (*@why).
+ */
+static gint
+album_file(
+	AxisImport         *self,
+	const Candidate    *c,
+	const struct stat  *st,
+	gchar             **why,
+	GError            **error
+){
+	g_auto(Album) album = { NULL, NULL, 0, 0, NULL };
+	const AlbumSong *song;
+
+	if (!album_read(self, c, &album, error))
+		return -2;
+	song = g_hash_table_lookup(album.songs, "");
+	if (song == NULL || song->inode == 0 || song->inode != (guint64)st->st_ino || song->size != (guint64)st->st_size) {
+		*why = g_strdup("the file there is not the one Axis imported (another file has its name now, or it changed)");
+		return 0;
+	}
+	if (!song->filed) {
+		*why = g_strdup("it is a song that the library does not have from this import");
+		return 0;
+	}
+	return album_in_library(self, &album, why);
 }
 
 /* The roots of @volume and the places of other downloads and open imports
@@ -2007,6 +2549,12 @@ folder_delete(
 		close(pfd);
 		return left_as(self, &c->who, target.file, "it is another filesystem than its volume", error);
 	}
+	if (c->album && !target.file) {
+		gboolean said = album_folder(self, c, &target, volume, guard, pfd, last, (guint64)st.st_ino, report, error);
+
+		close(pfd);
+		return said;
+	}
 	/* Still what was imported from: a file it gave is there, the same.  For
 	 * a download removed outside an import: what the client reported is
 	 * still the very file or folder that was there when it completed. */
@@ -2018,6 +2566,15 @@ folder_delete(
 			"it is not that file (the download's file of a move across volumes kept, or a new one)", error);
 	} else if (c->who.download && target.file) {
 		same = (guint64)st.st_ino == c->location_inode ? 1 : 0;
+	} else if (c->album) {
+		g_autofree gchar *album_why = NULL;
+
+		same = album_file(self, c, &st, &album_why, error);
+		if (same == 0 || same == -3) {
+			close(pfd);
+			return same == 0 ? left_as(self, &c->who, TRUE, album_why, error) :
+				waits(self, &c->who, c->torrent, album_why, error);
+		}
 	} else if (target.file) {
 		same = still_imported_from(self, c->import_id, pfd, last, axis_volume_guard_get_dev(guard), error);
 	} else {
@@ -2557,7 +3114,9 @@ axis_import_folder_removals(
 	 * torrent's is pending only once its client said it is gone. */
 	if (!axis_db_pool_exec(self->pool,
 	        "SELECT i.id, i.source_volume_id, i.source_path, i.client_removal, d.id, d.protocol, d.client_id,"
-	        " d.client_path, d.volume_id, d.rel_path, i.mode IN ('move', 'move_copy'), i.source_inode"
+	        " d.client_path, d.volume_id, d.rel_path, i.mode IN ('move', 'move_copy'), i.source_inode,"
+	        " d.release_name, i.module = 'music' OR EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id"
+	        "  AND f.accepted AND f.role = 'track')"
 	        " FROM import i LEFT JOIN download d ON d.id = i.download_id"
 	        " WHERE i.state = 'imported' AND i.folder_removal IN ('pending', 'waiting')"
 	        " AND coalesce(i.client_removal, '') NOT IN ('pending', 'failed')"
@@ -2584,6 +3143,8 @@ axis_import_folder_removals(
 		c.torrent = g_strcmp0(c.protocol, "torrent") == 0;
 		c.moved = g_strcmp0(axis_db_result_get_text(rows, i, 10), "t") == 0;
 		c.source_inode = (guint64)int_at(rows, i, 11);
+		c.release_name = text_at(rows, i, 12);
+		c.album = g_strcmp0(axis_db_result_get_text(rows, i, 13), "t") == 0;
 		c.who.id = c.import_id;
 		c.who.download = FALSE;
 		ok = one_folder(self, cache, &c, report, error);

@@ -68,6 +68,86 @@ With the defaults, each import goes like this:
    files) together with the download's folder. It does this only inside the
    client's folder for Axis's category or label, and only by strict rules.
    The import's page says what it did in **Folder at the download client** (for a torrent, **Files left at the download client**).
+   An album's cover, cue sheet and rip log go the same way, but an album's
+   folder has stricter rules:
+   [What is left of an album's download](#what-is-left-of-an-albums-download).
+
+### What is left of an album's download
+
+Axis deletes an album's download folder only when it can account for every
+file in it. One file that it can't account for keeps the whole folder. This is
+true for a Usenet download, for a torrent whose files Axis moved, and for a
+torrent that was hardlinked or copied and that its client no longer had when
+Axis asked it to remove the torrent.
+
+Axis accounts for these files:
+
+- The songs that the import filed, while the library still has each of them
+  where the import put it, with the size that it had then.
+- Small files of these kinds, each 20 MiB at most:
+  - Pictures: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp`, `.tif` and
+    `.tiff`
+  - Notes, logs, lists and checksums: `.nfo`, `.txt`, `.log`, `.cue`, `.m3u`,
+    `.m3u8`, `.sfv`, `.md5`, `.accurip`, `.ffp`, `.lrc` and `.url`
+  - Usenet's own files: `.par2` and `.nzb`
+- What a desktop leaves: a Mac's `._` files, `.DS_Store` and `desktop.ini`, each
+  64 KiB at most, and `Thumbs.db`, 1 MiB at most.
+
+These small files are deleted with the folder. They don't go to the recycle
+folder.
+
+Axis leaves the folder where it is when one of these is true:
+
+- It holds anything else, of any size: a song that the import did not file, a
+  PDF, a video, an archive, a file with no extension or with one that isn't in
+  the list, or a link. A download that fills in only the missing songs of an
+  album keeps its folder for this reason: the songs that the album already had
+  are still in it.
+- It holds a file of the kinds in the list that is larger than the list allows.
+- A song that the import filed is no longer in the library where the import
+  put it, was written again there since, as **Fix tags** does, or has another
+  size now.
+- Axis copied a song, or wrote it with its tags, and the disk reported an error
+  when Axis saved the library's folder. The copy may then not be safe on the
+  disk, so the song doesn't count as filed.
+- Its name isn't the download's name. A number that SABnzbd adds at the end,
+  and differences in punctuation or capital letters, don't matter. If a sorting
+  rule in SABnzbd names the folders, every album's folder stays. So does a
+  folder whose name the client cut short, or whose accented letters it
+  changed. For a torrent in qBittorrent, the folder must have the name that the
+  indexer gave the release. For a torrent in Deluge, the torrent's own name is
+  enough.
+- Another download that Axis knows has, or may still have, its files in the
+  folder.
+- Axis imported only the one file that the client reported, and not the folder
+  around it.
+- It holds more than 100 folders.
+
+When a file or a folder in it can't be read, or the library can't be looked
+at, the folder waits, and Axis tries again every hour. If something
+arrives in the folder while Axis deletes it, what arrived stays, and so does
+the folder. If you move the folder, or a folder in it, somewhere else while
+Axis deletes it, Axis stops, and what is still in the folder that you moved
+stays.
+
+The import's page says in **Folder at the download client** (for a torrent,
+**Files left at the download client**) why a folder stays or waits, and names
+the first file that keeps it. To delete a folder that stayed, see
+[Clear the leftovers](#clear-the-leftovers).
+
+These rules are not about two kinds of download, which go whole, with any song
+in them that the import did not file:
+
+- A download from Soulseek. Axis deletes its folder once the import is done.
+- A torrent whose files were hardlinked or copied, with **After a torrent is
+  imported** set to **Remove it from the download client**. The client deletes
+  the torrent's files when Axis removes it. With **Leave it seeding**, nothing
+  is deleted.
+
+For a movie, an episode or a book that was hardlinked or copied, a file that
+the import did not take doesn't keep the folder.
+
+### One disk for downloads and library
 
 For the best result, keep downloads and library on one disk, mounted once
 ([the one layout rule](../deploy/README.md#the-one-layout-rule)). Then

@@ -1986,6 +1986,42 @@ test_import_filed(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* A book's file from a Usenet job's folder: a file beside it that the import did
+ * not take, which would keep an album's folder, goes with the book's: a large
+ * file, the book hardlinked, or (@data: how files are taken) a small archive, or
+ * (@data "bare") a file without an extension, the book hardlinked. */
+static void
+test_import_folder_large_file(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = on_disk(fx, "downloads/complete/" EPUB);
+	gboolean bare = g_strcmp0(data, "bare") == 0;
+	g_autofree gchar *beside = g_build_filename(folder, bare ? "b1946ac92492d2347c6235b4d2611184" : data != NULL ?
+		"Bonus disc.part01.rar" : "Bonus disc.iso", NULL);
+	g_autofree gchar *filed = on_disk(fx, FILED_EPUB);
+	g_autofree gchar *how = NULL;
+	const gchar *take = data != NULL && !bare ? data : AXIS_IMPORT_TAKE_HARDLINK;
+	g_autofree gchar *done = g_strconcat(take, "|done|done", NULL);
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	gint fd;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, take, &error));
+	g_assert_no_error(error);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	axis_test_download_fake_set_category_dir(fx->fake, "/data/downloads/complete");
+	fd = g_open(beside, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(ftruncate(fd, bare ? 1024 * 1024 : data != NULL ? 100 : (off_t)600 * 1024 * 1024), ==, 0);
+	g_assert_cmpint(close(fd), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	how = q(fx, "SELECT mode || '|' || client_removal || '|' || folder_removal FROM import WHERE id = %" G_GINT64_FORMAT,
+		import);
+	g_assert_cmpstr(how, ==, done);
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+}
+
 /*
  * Spec (books): A name that is taken.  A file of another name already
  * holds the book's path: the import does not replace it, is blocked with
@@ -5267,6 +5303,12 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release-not-caught", Fixture, NULL, test_import_fake_release_not_caught);
 	AXIS_TEST_ADD_DB_CASE("/books/import/hostile", Fixture, NULL, test_import_hostile);
 	AXIS_TEST_ADD_DB_CASE("/books/import/filed", Fixture, NULL, test_import_filed);
+	AXIS_TEST_ADD_DB_CASE("/books/import/folder-large-file", Fixture, NULL, test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import/folder-bare-file", Fixture, "bare", test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import/folder-archive-hardlink", Fixture, AXIS_IMPORT_TAKE_HARDLINK,
+		test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import/folder-archive-move", Fixture, AXIS_IMPORT_TAKE_MOVE,
+		test_import_folder_large_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/name-taken", Fixture, NULL, test_import_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/mobi-not-searched", Fixture, NULL, test_mobi_not_searched);
 	AXIS_TEST_ADD_DB_CASE("/books/import/prc-mobi", Fixture, "mobi", test_import_prc);

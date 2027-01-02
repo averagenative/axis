@@ -4267,6 +4267,46 @@ test_import_extra(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "1", "SELECT count(*) FROM series_event WHERE kind = 'imported'");
 }
 
+/* An episode's file from a Usenet job's folder: a file beside it that the import
+ * did not take, which would keep an album's folder, goes with the episode's:
+ * a large file, the episode hardlinked, or (@data: how files are taken) a small
+ * archive, or (@data "bare") a file without an extension, the episode
+ * hardlinked. */
+static void
+test_import_folder_large_file(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { ARRIVAL_FILE, NULL };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *folder = g_build_filename(fx->downloads, "Harbour.Lights.S01E01.Large", NULL);
+	gboolean bare = g_strcmp0(data, "bare") == 0;
+	g_autofree gchar *beside = g_build_filename(folder, bare ? "b1946ac92492d2347c6235b4d2611184" : data != NULL ?
+		"Bonus disc.part01.rar" : "Bonus disc.iso", NULL);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *episodes = NULL;
+	gint64 series = add_series(fx);
+	const gchar *take = data != NULL && !bare ? data : AXIS_IMPORT_TAKE_HARDLINK;
+	g_autofree gchar *done = g_strconcat(take, "/done", NULL);
+	gint64 import_id;
+
+	set(fx, AXIS_IMPORT_SETTING_TAKE, take);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	axis_test_download_fake_set_category_dir(fx->fake, "/data/downloads");
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 1));
+	write_download(fx, "Harbour.Lights.S01E01.Large", files);
+	write_media(beside, "not media", 1024, 4);
+	if (data == NULL)
+		g_assert_cmpint(truncate(beside, (off_t)600 * 1024 * 1024), ==, 0);
+	else if (bare)
+		g_assert_cmpint(truncate(beside, (off_t)1024 * 1024), ==, 0);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01.Large", "nzo_large", episodes));
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, done, "SELECT mode || '/' || folder_removal FROM import WHERE id = %" G_GINT64_FORMAT,
+		import_id);
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E01 - Arrival [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv");
+}
+
 /* A scene's own file names, the grabbed release's group and a hyphen in
  * front of the series' name (issue 40): read once more without that group,
  * compared without case.  A file with another group in front is left, as
@@ -13097,6 +13137,12 @@ main(int argc, char **argv)
 	ADD("/tv/wait/repaced", test_wait_repaced);
 	ADD("/tv/failure", test_failure);
 	ADD("/tv/import/extra", test_import_extra);
+	ADD("/tv/import/folder-large-file", test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/tv/import/folder-bare-file", Fixture, "bare", test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/tv/import/folder-archive-hardlink", Fixture, AXIS_IMPORT_TAKE_HARDLINK,
+		test_import_folder_large_file);
+	AXIS_TEST_ADD_DB_CASE("/tv/import/folder-archive-move", Fixture, AXIS_IMPORT_TAKE_MOVE,
+		test_import_folder_large_file);
 	ADD("/tv/import/group-prefixed", test_import_group_prefixed);
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/fake-release", test_import_fake_release);

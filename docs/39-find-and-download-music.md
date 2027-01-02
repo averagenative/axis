@@ -527,6 +527,18 @@ cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
    file is already at a song's name, or at the same name in other capital
    letters or another Unicode form, that song isn't filed and the import
    says so. The album's history says which release matched and how close.
+5. It removes the download from its download client, unless it is a torrent
+   that you leave seeding. What is left of a Usenet download, or of a torrent
+   whose files Axis moved, such as the cover, the cue sheet and the rip log, is
+   deleted with the download's folder, and not kept in the recycle folder.
+   Axis deletes that folder only when it can account for every file in it: the
+   songs it filed, and small pictures, notes, logs, lists and checksums. Any
+   other file keeps the whole folder, such as a song that wasn't filed, a PDF,
+   a video or an archive. The folder also stays when Axis can't tell that it is
+   this download's alone. A download from Soulseek, and a torrent
+   that was hardlinked or copied and that its client then removes, go whole,
+   with any song that wasn't filed. See
+   [What is left of an album's download](05-imports-leftovers-and-cleanup-jobs.md#what-is-left-of-an-albums-download).
 
 A refused download files nothing: Axis puts its release on the album's
 blocklist with the reason, removes the download from its download client

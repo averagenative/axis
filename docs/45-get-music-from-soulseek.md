@@ -232,6 +232,9 @@ trusts the sizes and not the claims. Above the list, a line counts the folders
 that Axis left out, with the reasons. Nothing is fetched until you select
 **Grab this one**.
 
+After the import, Axis deletes the download's folder in slskd's downloads
+folder with everything in it, even a song that the import didn't file.
+
 ### Let the schedule ask too
 
 With **Search Soulseek on the schedule** on, Axis also asks Soulseek by itself

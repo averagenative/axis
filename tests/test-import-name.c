@@ -497,6 +497,45 @@ test_found_names(void)
 	g_assert_false(axis_import_part_marked("Dunmore.Part.Two.2024.mkv", 25, &part));
 }
 
+/* The kinds of file that go with an album's download folder: these, and no
+ * other. */
+static void
+test_album_leftovers(void)
+{
+	static const gchar *const goes[] = {
+		"cover.jpg", "cover.jpeg", "cover.PNG", "a.gif", "a.webp", "a.bmp", "a.tif", "a.tiff", "a.nfo", "a.txt", "rip.log",
+		"a.cue", "a.m3u", "a.m3u8", "a.sfv", "a.md5", "a.accurip", "a.ffp", "a.lrc", "a.url", "a.par2",
+		"a.vol00+01.par2", "a.nzb", "...cover.jpg", "._01 - Copperfen Nights.flac", "._cover", ".DS_Store", "Thumbs.db",
+		"desktop.ini",
+	};
+	static const gchar *const keeps[] = {
+		"01 - Copperfen Nights.flac", "...And the Tide.flac", "13 - Bonus.dsf", "13 - Bonus.mp4", "booklet.pdf", "a.epub",
+		"a.rar", "a.r00", "a.001", "a.zip", "a.7z", "a.tar.gz", "a.iso", "a.exe", "12 - Last Ferry.flac.bak",
+		"b1946ac92492d2347c6235b4d2611184", "jpg", ".jpg", "a.jpg ", "a.jpg.", "a.", "._", "", "a.html", "a.torrent",
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(goes); i++) {
+		g_test_message("%s", goes[i]);
+		g_assert_cmpuint(axis_import_album_leftover_max(goes[i], strlen(goes[i])), >, 0);
+	}
+	for (i = 0; i < G_N_ELEMENTS(keeps); i++) {
+		g_test_message("%s", keeps[i]);
+		g_assert_cmpuint(axis_import_album_leftover_max(keeps[i], strlen(keeps[i])), ==, 0);
+	}
+	g_assert_cmpuint(axis_import_album_leftover_max(NULL, 0), ==, 0);
+	g_assert_cmpuint(axis_import_album_leftover_max("a\0.jpg", 6), ==, 0);
+
+	/* What goes by its name alone goes only while it is small, whatever kind
+	 * its last extension says. */
+	g_assert_cmpuint(axis_import_album_leftover_max("cover.jpg", 9), ==, 20 * 1024 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("._cover.jpg", 11), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("._Bonus disc.rar", 16), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max(".DS_Store", 9), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("Desktop.ini", 11), ==, 64 * 1024);
+	g_assert_cmpuint(axis_import_album_leftover_max("Thumbs.db", 9), ==, 1024 * 1024);
+}
+
 #define IS_PROGRAM(name) axis_import_is_program((name), strlen(name))
 
 /* What a fake release's program is (block-fake-releases): by the last
@@ -1943,6 +1982,7 @@ main(int argc, char **argv)
 	g_test_add_func("/import/name/format", test_format);
 	g_test_add_func("/import/name/preview", test_preview);
 	g_test_add_func("/import/name/found-names", test_found_names);
+	g_test_add_func("/import/name/album-leftovers", test_album_leftovers);
 	g_test_add_func("/import/name/programs", test_program_names);
 	g_test_add_func("/import/name/subtitles", test_subtitles);
 	g_test_add_func("/import/decide/film-and-sample", test_decide_film_and_sample);

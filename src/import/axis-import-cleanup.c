@@ -1417,10 +1417,12 @@ seeding_gone(
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, "SELECT i.id, i.source_volume_id, i.source_path, r.volume_id, r.rel_path,"
-	        " f.dest_dir, f.dest_name, f.dest_inode, f.size"
+	        " f.dest_dir, f.dest_name, f.dest_inode, f.size, f.inode, f.role = 'track'"
 	        " FROM import i JOIN download d ON d.id = i.download_id LEFT JOIN library_root r ON r.id = i.root_id"
-	        " LEFT JOIN LATERAL (SELECT dest_dir, dest_name, dest_inode, size FROM import_file"
-	        "  WHERE import_id = i.id AND role IN ('film', 'episode', 'book') AND step = 'published'"
+	        " LEFT JOIN LATERAL (SELECT role, dest_dir, dest_name, dest_inode, inode,"
+	        /* (A song written with Axis's tags has a size of its own.) */
+	        "  CASE WHEN role = 'track' THEN coalesce(dest_size, size) ELSE size END AS size FROM import_file"
+	        "  WHERE import_id = i.id AND role IN ('film', 'episode', 'book', 'track') AND step = 'published'"
 	        "  ORDER BY position LIMIT 1)"
 	        "  f ON true"
 	        " WHERE i.state = 'imported' AND d.protocol = 'torrent' AND i.client_removal = 'kept'"
@@ -1431,9 +1433,11 @@ seeding_gone(
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(AxisVolumeGuard) guard = NULL;
 		g_autofree gchar *id_text = NULL;
+		g_autofree gchar *text = NULL;
 		const gchar *params[2];
 		gint64 id = 0;
 		gint64 volume = 0;
+		gboolean own_file = FALSE;
 		gint in_place;
 		gint absent;
 
@@ -1457,22 +1461,28 @@ seeding_gone(
 			gint64 root_volume = 0;
 			gint64 dest_inode = 0;
 			gint64 size = 0;
+			gint64 inode = 0;
 
 			axis_db_result_get_int64(rows, i, 3, &root_volume);
 			axis_db_result_get_int64(rows, i, 7, &dest_inode);
 			axis_db_result_get_int64(rows, i, 8, &size);
+			axis_db_result_get_int64(rows, i, 9, &inode);
+			/* A song copied, or written with tags: no second name of the torrent's. */
+			own_file = g_strcmp0(axis_db_result_get_text(rows, i, 10), "t") == 0 &&
+				(root_volume != volume || dest_inode != inode);
 			in_place = library_has(self, root_volume, axis_db_result_get_text(rows, i, 4),
 				axis_db_result_get_text(rows, i, 5), axis_db_result_get_text(rows, i, 6), dest_inode, size);
 		}
 		if (in_place < 0)
 			continue;
-		params[1] = in_place == 1 ?
-			"Its files at the client were deleted by something else after the import (a cleanup of the download "
-			"folder, a person), so the torrent, still at its client, cannot seed them any more. The library's files "
-			"are separate names of them and are in place." :
-			"Its files at the client were deleted by something else after the import (a cleanup of the download "
-			"folder, a person), so the torrent, still at its client, cannot seed them any more. The library's files "
-			"were separate names of them, but the one this import placed is not in place now either.";
+		text = g_strdup_printf("Its files at the client were deleted by something else after the import (a cleanup of the "
+			"download folder, a person), so the torrent, still at its client, cannot seed them any more. The library's "
+			"files %s %s", in_place == 1 ? "are" : "were", own_file ?
+			(in_place == 1 ? "files of their own and are in place." :
+				"files of their own, but the one this import placed is not in place now either.") :
+			(in_place == 1 ? "separate names of them and are in place." :
+				"separate names of them, but the one this import placed is not in place now either."));
+		params[1] = text;
 		if (!axis_db_pool_exec(self->pool, "UPDATE import SET folder_removal = 'gone', folder_removal_text = $2,"
 		        " seen_at = now(), updated_at = now() WHERE id = $1::bigint AND folder_removal IS NULL", 2, params, NULL,
 		        error))

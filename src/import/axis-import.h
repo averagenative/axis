@@ -3882,6 +3882,11 @@ typedef enum
  * let it go and right before its removal (@file_id: its inode); the verdict
  * is ignored (a test changes the disk there, as another program might).
  *
+ * And by the removal of what an album's import left at its client:
+ * "album_surveyed" (with the import) once everything in the download's folder
+ * is accounted for and right before its removal; the verdict is ignored (a test
+ * changes the folder there, as another program might).
+ *
  * And by "Take it back" of a book handed over
  * (axis_import_take_back_handed()), with the import that handed it over:
  * "take_back_moved" once the file is in the recycle folder and before that

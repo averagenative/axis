@@ -1527,7 +1527,9 @@ unlink_moved_temp(
 }
 
 /* The download's file of a move across volumes is kept, with @why: it is
- * never deleted (axis_import_moved_sources() only deletes a pending one). */
+ * never deleted (axis_import_moved_sources() only deletes a pending one); or a
+ * copied song's, whose folder then stays (album_read() in
+ * axis-import-folder.c). */
 static gboolean
 keep_source(
 	Run          *run,
@@ -1541,7 +1543,7 @@ keep_source(
 	params[0] = id;
 	params[1] = why;
 	return axis_db_pool_exec(run->self->pool, "UPDATE import_file SET source_state = 'kept', note = left($2, 1000)"
-		" WHERE id = $1::bigint AND mode = 'move_copy' AND coalesce(source_state, 'pending') = 'pending'", 2, params,
+		" WHERE id = $1::bigint AND mode IN ('move_copy', 'copy') AND coalesce(source_state, 'pending') = 'pending'", 2, params,
 		NULL, error);
 }
 
@@ -1551,6 +1553,22 @@ keep_source(
 #define FOLDER_NOT_FLUSHED "The download's file was kept: a folder that holds the verified copy in the library could " \
 	"not be flushed to the disk, so the copy is not known to be on the disk, and the download's file may be the one " \
 	"copy that is."
+/* (Of a copy that leaves the download's file: whether that stays is its
+ * client's and the folder rules' to say.) */
+#define COPY_NOT_FLUSHED "The song is not counted as filed when Axis decides about the download's folder: a folder that " \
+	"holds its copy in the library could not be flushed to the disk, so the copy is not known to be on the disk, and " \
+	"the download's file may be the one copy that is."
+
+/* Whether the download's file of a row of @mode may go only once its copy is
+ * known to be on the disk: one that moves; and any copy of an album's song,
+ * whose download's folder goes by what the library has. */
+static gboolean
+copy_proven(
+	const Run   *run,
+	const gchar *mode
+){
+	return g_strcmp0(mode, "move_copy") == 0 || (run->album && g_strcmp0(mode, "copy") == 0);
+}
 
 /* The folders that hold @dest_dir's folder in the library, from the root
  * down, flushed to the disk, so that its own entry is on it (the folder
@@ -1885,13 +1903,15 @@ recover(
 		}
 		/* A copy given its name by an earlier run: its folder flushed now,
 		 * before the download's file may be deleted. */
-		if (published && g_strcmp0(p->mode, "move_copy") == 0)
+		if (published && copy_proven(run, p->mode))
 			flushed = axis_volume_write_flush_dir(run->dest, dir);
 		close(dir);
 		if (published) {
-			const gchar *kept = !flushed ? NOT_FLUSHED : g_strcmp0(p->mode, "move_copy") == 0 &&
+			const gchar *kept = !flushed ? NOT_FLUSHED : copy_proven(run, p->mode) &&
 				!ancestors_flushed(run, p->dest_dir) ? FOLDER_NOT_FLUSHED : NULL;
 
+			if (kept != NULL && g_strcmp0(p->mode, "copy") == 0)
+				kept = COPY_NOT_FLUSHED;
 			if (!set_step(run, p->id, "published", final_ino, error))
 				return FALSE;
 			g_free(p->step);
@@ -2258,26 +2278,31 @@ record_named(
 	g_autofree gchar *id = axis_import_int_text(row);
 	g_autofree gchar *ino_text = axis_import_int_text((gint64)ino);
 	const gchar *kept = NOT_FLUSHED;
-	const gchar *more[4];
+	const gchar *more[5];
 
 	/* A copy that moves: its download's file is deleted later, once the
 	 * import is recorded, only if the folder that names the copy is on
 	 * the disk, and the folders that hold it (one this run made among
-	 * them); else it is kept, saying why. */
-	if (synced && g_strcmp0(row_mode, "move_copy") == 0 &&
+	 * them); else it is kept, saying why.  The same of an album's song that
+	 * is copied, whose download's folder goes by what the library has. */
+	if (synced && copy_proven(run, row_mode) &&
 	    (run->folders_unsynced || !ancestors_flushed(run, dest_dir))) {
 		synced = FALSE;
 		kept = FOLDER_NOT_FLUSHED;
 	}
+	if (g_strcmp0(row_mode, "copy") == 0)
+		kept = COPY_NOT_FLUSHED;
 	more[0] = id;
 	more[1] = ino_text;
 	more[2] = synced ? "true" : "false";
 	more[3] = kept;
+	more[4] = copy_proven(run, row_mode) ? "true" : "false";
 	if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET step = 'published', dest_inode = $2::bigint,"
 	        " temp_inode = $2::bigint, source_state = CASE mode WHEN 'move' THEN 'moved' WHEN 'move_copy' THEN"
-	        " CASE WHEN $3::boolean THEN 'pending' ELSE 'kept' END ELSE source_state END,"
-	        " note = CASE WHEN mode = 'move_copy' AND NOT $3::boolean THEN $4 ELSE note END"
-	        " WHERE id = $1::bigint", 4, more, NULL, error))
+	        " CASE WHEN $3::boolean THEN 'pending' ELSE 'kept' END ELSE"
+	        " CASE WHEN $5::boolean AND NOT $3::boolean THEN 'kept' ELSE source_state END END,"
+	        " note = CASE WHEN $5::boolean AND NOT $3::boolean THEN $4 ELSE note END"
+	        " WHERE id = $1::bigint", 5, more, NULL, error))
 		return FALSE;
 	if (checksum != NULL) {
 		more[1] = checksum;

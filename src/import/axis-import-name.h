@@ -315,6 +315,29 @@ axis_import_audio_extension(
 	gsize        length
 );
 
+/* A file of the kinds below is deleted with an album's download folder up to
+ * this size; a larger one keeps the folder. */
+#define AXIS_IMPORT_ALBUM_LEFTOVER_MAX_BYTES ((guint64)20 * 1024 * 1024)
+
+/* The same for what a desktop leaves, told by a whole name or by how the name
+ * begins and not by a kind of file ("._Bonus disc.rar"): a Mac's "._" files and
+ * .DS_Store, and desktop.ini, which are a few KiB.  A larger one is a file like
+ * any other.  Thumbs.db holds small pictures of everything in its folder. */
+#define AXIS_IMPORT_ALBUM_LITTER_MAX_BYTES ((guint64)64 * 1024)
+#define AXIS_IMPORT_ALBUM_THUMBS_MAX_BYTES ((guint64)1024 * 1024)
+
+/* The most bytes that a file of this name (bytes, without its folder) may have
+ * to go with an album's download folder though the import did not take it; 0
+ * for a name that is none of the few harmless kinds: pictures, texts and
+ * sidecars, Usenet's own files, and what a desktop leaves (the table in
+ * axis-import-name.c).  Any other file keeps the folder
+ * (axis-import-folder.c). */
+guint64
+axis_import_album_leftover_max(
+	const gchar *name,
+	gsize        length
+);
+
 /**
  * axis_import_program_kind:
  * @name: a file's name (bytes), without its folder

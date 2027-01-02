@@ -120,6 +120,11 @@
 # test-music-replace is set to the 793 seconds that they took, and about 250 for
 # the eleven of the second review (an estimate), two of which wait 15 seconds, and
 # test-music-import to the 1054 without them, and one more.
+# test-music-leftovers is new (2027-01-01): the cases of what an album's download
+# leaves at its client (pull request 293 and its reviews), which for a while stood
+# in test-music-import and would have taken it past the most that one program may
+# have.  Set from twice what they take on a developer's machine, about 4 seconds
+# each, and 100 more for the twelve cases of the fourth review.
 # test-books-irc, test-conversion and test-web-music had each passed after
 # more than 80% of their limits (889 of 1050 s, 1263 of 1386 and 575 of 600),
 # and are set to the means of the runs on GitHub of 2026-12-28 and 29, pushes
@@ -129,6 +134,8 @@
 # the recent runs on GitHub of 2027-01-01, about 752 and 856 seconds, with
 # some room (the slowest complete run of test-web-music took 1195 seconds).
 # The first was once stopped at a limit of 960 seconds on a slow runner.
+# test-books is set to the mean of eight runs on GitHub of 2027-01-01: 712, 712,
+# 771, 789, 790, 841, 847 and 938 seconds, the last 93% of its limit then.
 
 test-analysis 75
 test-analysis-name 0
@@ -138,7 +145,7 @@ test-book-convert 7
 test-book-file 1
 test-book-normalise 49
 test-book-read 6
-test-books 504
+test-books 800
 test-books-convert 99
 test-books-import-folder 990
 test-books-irc 657
@@ -238,6 +245,7 @@ test-music-fix-write 870
 test-music-identify 1475
 test-music-import 1100
 test-music-import-folder 340
+test-music-leftovers 950
 test-music-replace 1050
 test-music-soulseek 300
 test-music-soulseek-fetch 830
