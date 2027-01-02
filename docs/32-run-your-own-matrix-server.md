@@ -431,7 +431,7 @@ not run it beside Synapse.
    services:
      homeserver:
        # EDIT: the release you have read the notes of.
-       image: ghcr.io/matrix-construct/tuwunel:v2.1.1
+       image: ghcr.io/matrix-construct/tuwunel:v2.1.2
        restart: unless-stopped
        # An upgrade can run a database migration that must not be cut short.
        stop_grace_period: 30m
