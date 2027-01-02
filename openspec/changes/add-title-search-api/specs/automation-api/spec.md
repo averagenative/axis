@@ -103,7 +103,7 @@ add_book and add_album SHALL each count one title and one search against the tok
 - **THEN** it is refused with 409 `not-a-book`, and nothing is added
 
 ### Requirement: Who a title is added for
-add_movie, add_series, add_book and add_album SHALL take an optional `for`, of 1 to 100 characters without control characters, and SHALL add it to the actor in the title's history as `<maker> via API (<token name>) for <for>`. It SHALL be written nowhere else, and SHALL NOT make a request row.
+add_movie, add_series, add_book and add_album SHALL take an optional `for`, of 1 to 100 characters without control characters or characters that change the direction of text, and SHALL add it to the actor as `<maker> via API (<token name>) for <for>`. That text SHALL be at most 200 bytes: a longer one SHALL be cut on a character at the end of `for`, and never in the maker or the token's name. It SHALL go where the actor goes and nowhere else: the title's history, who added the title (and an album's artist, when it is new), the `title.added` event that plugins take, and for an album Axis's log. It SHALL NOT be in the audit log and SHALL NOT make a request row.
 
 #### Scenario: The history names whom the client asked for
 - **WHEN** add_movie is called with `for` set to a chat account
@@ -112,3 +112,11 @@ add_movie, add_series, add_book and add_album SHALL take an optional `for`, of 1
 #### Scenario: A control character
 - **WHEN** add_movie is called with a `for` that holds a control character
 - **THEN** it is refused with 400 `invalid`, and nothing is added
+
+#### Scenario: A character that turns the text around
+- **WHEN** add_movie is called with a `for` that holds a right-to-left override
+- **THEN** it is refused with 400 `invalid` naming `for`, and nothing is added
+
+#### Scenario: A long text
+- **WHEN** add_album is called with a `for` of 70 characters of three bytes each
+- **THEN** the album is added, and its history and who added it name the maker and the token, with the beginning of `for`

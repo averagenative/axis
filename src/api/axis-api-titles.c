@@ -24,7 +24,9 @@
  * axis_requests_add_album_decided() with the defaults for albums added through
  * the API.  Each counts one title and one search.  Every add takes "for": who
  * the client asks for, added to the actor ("alice via API (lattice) for
- * @sam:matrix.example.com") in the title's history, and written nowhere else.
+ * @sam:matrix.example.com") wherever the modules keep or tell who added the
+ * title: its history, its added_by (an album's artist's too), the event that
+ * plugins get, and for an album the log.
  */
 
 #include "api/axis-api-private.h"
@@ -214,16 +216,53 @@ answer_title(
 	axis_api_call_answer(call, json_builder_get_root(b));
 }
 
+/* The most bytes of who added a title: what every module's history and
+ * added_by take, in bytes or in characters.  One longer is kept by none of
+ * them, or refused by the database. */
+#define ACTOR_MAX_BYTES 200
+
+/* A character that changes the direction of the text around it, so that a
+ * reader of the history sees another order than the one stored. */
+static gboolean
+is_direction(gunichar c)
+{
+	return c == 0x061c || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) ||
+		(c >= 0x2066 && c <= 0x2069);
+}
+
 /* Who added it, as the title's history says: the actor, and whom the client
- * asks for when it said.  (The reader bounded and cleaned "for".) */
+ * asks for when it said, cut on a character so that the whole fits.  The
+ * maker and the token's name always stay: at most 107 characters of ASCII,
+ * they leave "for" 88 bytes or more.  (The reader bounded "for" and refused
+ * control characters.)  %NULL with the call answered: "for" holds a
+ * character that changes the direction of text. */
 static gchar *
 actor_of(AxisApiCall *call)
 {
 	const gchar *asked_for = axis_api_call_has(call, "for") ? axis_api_call_string(call, "for") : NULL;
+	const gchar *actor = axis_api_call_actor(call);
+	GString *text;
+	const gchar *p;
 
 	if (asked_for == NULL || asked_for[0] == '\0')
-		return g_strdup(axis_api_call_actor(call));
-	return g_strdup_printf("%s for %s", axis_api_call_actor(call), asked_for);
+		return g_strdup(actor);
+	for (p = asked_for; *p != '\0'; p = g_utf8_next_char(p)) {
+		if (is_direction(g_utf8_get_char(p))) {
+			axis_api_call_error(call, 400, "invalid", "It holds a character that changes the direction of text. "
+				"Nothing was added.", "for");
+			return NULL;
+		}
+	}
+	text = g_string_new(actor);
+	g_string_append(text, " for ");
+	for (p = asked_for; *p != '\0'; p = g_utf8_next_char(p)) {
+		gsize length = (gsize)(g_utf8_next_char(p) - p);
+
+		if (text->len + length > ACTOR_MAX_BYTES)
+			break;
+		g_string_append_len(text, p, (gssize)length);
+	}
+	return g_string_free(text, FALSE);
 }
 
 /* #AxisRequestsAdmitFunc: counted now, or the call is answered. */
@@ -300,7 +339,7 @@ add_title(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GArray) seasons = NULL;
 	g_auto(AxisRequestPlaced) placed = { 0 };
-	g_autofree gchar *actor = actor_of(call);
+	g_autofree gchar *actor = NULL;
 	AxisRequestDecided decided;
 	AxisMetaTitleAnswer answer;
 	AxisMetaTitle *title;
@@ -308,6 +347,9 @@ add_title(
 
 	/* First, so that the record of a refused call names the title too. */
 	axis_api_call_set_target(call, target);
+	actor = actor_of(call);
+	if (actor == NULL)
+		return;
 	if (engine->requests == NULL || engine->meta == NULL) {
 		axis_api_call_busy(call, NULL);
 		return;
@@ -458,13 +500,16 @@ add_stored(
 	const AxisApiEngine *engine = axis_api_call_engine(call);
 	gint64 title_id = axis_api_call_integer(call, "title_id", 0);
 	g_autofree gchar *target = g_strdup_printf("%s title:%" G_GINT64_FORMAT, book ? "book" : "album", title_id);
-	g_autofree gchar *actor = actor_of(call);
+	g_autofree gchar *actor = NULL;
 	g_autoptr(AxisMetaTitle) title = NULL;
 	g_autoptr(GError) error = NULL;
 	g_auto(AxisRequestPlaced) placed = { 0 };
 	gboolean ok;
 
 	axis_api_call_set_target(call, target);
+	actor = actor_of(call);
+	if (actor == NULL)
+		return;
 	if (engine->requests == NULL || engine->meta == NULL) {
 		axis_api_call_busy(call, NULL);
 		return;

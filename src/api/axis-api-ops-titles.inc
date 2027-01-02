@@ -17,7 +17,7 @@
  * (search_titles) and one title, with a series' seasons (get_title); and
  * add_book and add_album, in the same scope "add", by the stored title that
  * the search gives.  Every add takes an optional "for": who the client asks
- * for, added to the actor in the title's history.
+ * for, added to the actor wherever it is kept or told.
  */
 
 #define TITLES_AREA "Titles"
@@ -182,13 +182,17 @@ static const AxisApiSchema added_title_answer_schema = {
 	"AddedTitleAnswer", "A movie or a series that Axis now looks after.", added_title_answer_members
 };
 
-/* (add-title-search-api.)  Who the client asks for: it goes into the title's
- * history with the actor, and nowhere else. */
+/* (add-title-search-api.)  Who the client asks for: it goes with the actor
+ * wherever that goes (api/axis-api-titles.c, actor_of()). */
 #define FOR_PARAM \
 	{ "for", AXIS_API_IN_BODY, AXIS_API_TYPE_STRING, FALSE, 1, 100, NULL, 0, NULL, "(Since 1.3.) Who the title is " \
-		"added for, such as the chat account of the person the client acts for: at most 100 characters, added to " \
-		"the actor in the title's history (\"alice via API (lattice) for @sam:matrix.example.com\"), and written " \
-		"nowhere else. It is not an account of Axis's." }
+		"added for, such as the chat account of the person the client acts for: at most 100 characters, without " \
+		"control characters or characters that change the direction of text. It is added to the actor (\"alice via " \
+		"API (lattice) for @sam:matrix.example.com\") in the title's history and in who added it, as its page " \
+		"shows, and goes with the actor to every plugin that takes title.added; for an album it is also kept as who " \
+		"added the album's artist, when that is new, and written to Axis's log. The whole text is at most 200 bytes, " \
+		"and a longer one is cut at the end of for, never in the token's name: for always keeps its first 88 " \
+		"characters when they are ASCII, and at least its first 22 otherwise. It is not an account of Axis's." }
 
 static const AxisApiParam add_movie_params[] = {
 	{ "tmdb_id", AXIS_API_IN_BODY, AXIS_API_TYPE_INTEGER, TRUE, 1, G_MAXINT32, NULL, 0, NULL, "The film's TMDb "

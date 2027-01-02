@@ -25,7 +25,8 @@ The request portal can search, but it does not suit such a client. It answers on
   - An album is added to Music with the new defaults for requested albums (a Music folder and a format profile), with Get this album on.
   - Each counts as one title and one search against the token's ceilings. A repeat answers 200 with `added` false and changes nothing.
   - They answer with schemas of their own (`{"book": ...}`, `{"album": ...}`), so the closed `kind` of add_movie's answer does not grow.
-- **Who asked**: add_movie, add_series, add_book and add_album take an optional `for`, at most 100 characters of text, such as the chat account of the person the client acts for. It is added to the actor in the title's history ("alice via API (lattice) for @sam:matrix.example.com") and goes nowhere else. It is marked untrusted, and it is not a request row.
+- **A budget for title searches**, as add-automation-api planned it: 30 in any minute for a token and 60 for all tokens together that ask the details provider, in memory, beyond it 429 `token-limit` with `wait`. What an album search asks MusicBrainz goes after everything else Axis asks it, Music's own background work too, and at most two album searches wait for it at once, for 1.5 seconds.
+- **Who asked**: add_movie, add_series, add_book and add_album take an optional `for`, at most 100 characters of text, such as the chat account of the person the client acts for. It is added to the actor ("alice via API (lattice) for @sam:matrix.example.com") and goes where the actor goes: the title's history, who added the title (and an album's artist, when it is new), the `title.added` event that plugins take, and for an album Axis's log. The whole is at most 200 bytes, and a longer `for` is cut. It is not a request row.
 - **Defaults for requested albums**: two settings of the Requests module, `requests.music_root` and `requests.music_profile`, set on the Defaults card of Media, Requests beside the others. Nothing else of Music changes, and Music's own request pages do not exist: an album is still never asked for on the portal.
 - **Poster addresses** come from each provider's declared image origin: `image.tmdb.org` (TMDb), `artworks.thetvdb.com` (TheTVDB), `covers.openlibrary.org` and `coverartarchive.org`. The last two answer with a redirect to `archive.org`. Hardcover's covers are its users' uploads, which Axis shows only on its own pages, so a book whose cover is Hardcover's has no poster in an answer. No image is served by the API, and no token is sent to an image host.
 - The API's version becomes 1.3.
@@ -33,7 +34,7 @@ The request portal can search, but it does not suit such a client. It answers on
 ## Decisions for Axis's owner
 
 - **The scope `add` covers books and albums.** The page API access calls it "Read and add titles", which reads as any kind. A token of it that exists gains add_book and add_album. The alternative is a scope for each kind, which would make the list of scopes grow again.
-- **`for`** is text from a client, written into a title's history as part of who added it. It is bounded, cleaned and marked untrusted, and it is never a person's name from Axis.
+- **`for`** is text from a client, written into a title's history as part of who added it. It is bounded and cleaned, and it is never a person's name from Axis. It is unproven, and it names a person's account outside Axis, in the history and to plugins.
 - **Defaults for requested albums** on the Requests Defaults card, though Music has no requests of its own.
 
 ## What changes for every installation
